@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { Node, missing, ROOT, WASM, IMAGE } from "./helpers/console.mjs";
+import { Node, missing, ROOT, WASM, IMAGE, TERMPROMPT } from "./helpers/console.mjs";
 import { createLoopHub } from "../host/ether.mjs";
 import { runNode } from "../host/node.mjs";
 import { MemoryStore } from "../host/rootstate.mjs";
@@ -86,7 +86,7 @@ class CliNode extends Node {
 			for (const w of this.waiters.splice(0)) w();
 		});
 		this.k = { input: (s) => child.stdin.write(s), stop: () => child.kill("SIGKILL"), exited };
-		await this.until((t) => (this.o.service === "cpu" ? /# $/ : /term% $/).test(t), 0, 180000);
+		await this.until((t) => (this.o.service === "cpu" ? /# $/ : TERMPROMPT).test(t), 0, 180000);
 		await this.quiet(800, 15000);
 		await this.type(`prompt=('9b'^'% ' '	')`);
 		return this;

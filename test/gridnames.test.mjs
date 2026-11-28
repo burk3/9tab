@@ -10,7 +10,7 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { Node, missing, PROMPT, IMAGE, WASM, WASMJIT } from "./helpers/console.mjs";
+import { Node, missing, PROMPT, TERMPROMPT, IMAGE, WASM, WASMJIT } from "./helpers/console.mjs";
 import { createLoopHub } from "../host/ether.mjs";
 import { runNode } from "../host/node.mjs";
 
@@ -28,7 +28,7 @@ class GridNode extends Node {
 		this.r = r;
 	}
 
-	get shell() { return this.r.role === "term" ? /term% $/ : /# $/; }
+	get shell() { return this.r.role === "term" ? TERMPROMPT : /# $/; }
 
 	async start() {
 		const t0 = performance.now();
@@ -112,7 +112,7 @@ describe("grid names on a loop hub", { skip: skip ?? false }, () => {
 		assert.equal((await fsn.run("ndb/query sys cpu-a ip")).trim(), "");
 		a.r.port.setHello({ name: "cpu-a" });
 		await sleep(200);
-		assert.match(await fsn.run("cat /lib/ndb/grid"), new RegExp(`^sys=cpu-a dom=cpu-a\\.9back ip=${ip.replace(/\./g, "\\.")}$`, "m"));
+		assert.match(await fsn.run("cat /lib/ndb/grid"), new RegExp(`^sys=cpu-a dom=cpu-a\\.9back ip=${ip.replace(/\./g, "\\.")} role=cpu$`, "m"));
 		assert.deepEqual(await resolve(fsn, "cpu-a"), { ip, sysname: "cpu-a", at: ip });
 	});
 
@@ -151,7 +151,7 @@ describe("grid names on a loop hub", { skip: skip ?? false }, () => {
 		assert.notEqual(id, ic, "term-c's lease has not run out");
 		assert.deepEqual(await resolve(b, "cpu-d"), { ip: id, sysname: "cpu-d", at: id });
 		// one entry per address
-		const ips = (await fsn.run("cat /lib/ndb/grid")).split("\n").map((l) => / ip=(\S+)$/.exec(l)?.[1]).filter(Boolean);
+		const ips = (await fsn.run("cat /lib/ndb/grid")).split("\n").map((l) => / ip=(\S+) role=\S+$/.exec(l)?.[1]).filter(Boolean);
 		assert.equal(new Set(ips).size, ips.length, ips.join(" "));
 	});
 

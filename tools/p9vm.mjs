@@ -27,7 +27,16 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VENDOR = path.join(ROOT, 'vendor');
+/** The image's vendor/: this tree's, else (a git worktree) the main checkout's, used in place (snapshot=on: read-only). */
+function vendorDir() {
+	const local = path.join(ROOT, 'vendor');
+	const has = (v) => fs.existsSync(path.join(v, '9front-12175.arm64.qcow2.gz')) || fs.existsSync(path.join(v, 'work', '9front-12175.arm64.qcow2'));
+	if (has(local)) return local;
+	const g = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: ROOT, encoding: 'utf8' });
+	const main = g.status === 0 ? path.join(path.dirname(g.stdout.trim()), 'vendor') : '';
+	return main && has(main) ? main : local;
+}
+const VENDOR = vendorDir();
 const WORK = path.join(VENDOR, 'work');
 const IMAGE_GZ = path.join(VENDOR, '9front-12175.arm64.qcow2.gz');
 const IMAGE = path.join(WORK, '9front-12175.arm64.qcow2');

@@ -9,7 +9,7 @@
 import path from "node:path";
 import net from "node:net";
 import { spawn } from "node:child_process";
-import { Node, ROOT } from "./console.mjs";
+import { Node, ROOT, TERMPROMPT } from "./console.mjs";
 
 /** a node in its own process: the console is its stdin/stdout */
 export class ProcNode extends Node {
@@ -24,7 +24,7 @@ export class ProcNode extends Node {
 		this.err = "";
 	}
 
-	get shell() { return this.o.service === "cpu" ? /# $/ : /term% $/; }
+	get shell() { return this.o.service === "cpu" ? /# $/ : TERMPROMPT; }
 
 	async start() {
 		this.t0 = performance.now();

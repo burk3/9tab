@@ -106,12 +106,12 @@ describe("grid on a loop hub", { skip: skip ?? false }, () => {
 		// the first node is the auth server, the DHCP server and the file server
 		const ps = await first.run("ps");
 		for (const p of ["keyfs", "dhcpd", "listen", "cs"]) assert.match(ps, new RegExp(`^\\S+\\s+\\d+\\s.*\\b${p}$`, "m"), p);
-		assert.match(await first.run("cat /lib/ndb/grid"), new RegExp(`^sys=fs dom=fs\\.9back ether=${macHex(pf.mac)} ip=10\\.9\\.0\\.1\\n`, "m"));
+		assert.match(await first.run("cat /lib/ndb/grid"), new RegExp(`^sys=fs dom=fs\\.9back ether=${macHex(pf.mac)} ip=10\\.9\\.0\\.1 role=first\\n`, "m"));
 		assert.equal(learnt.first, "10.9.0.1");
 		// the first node's host names them with the addresses dhcpd gave them
 		const ndb = await first.run("cat /lib/ndb/grid");
-		assert.match(ndb, new RegExp(`^sys=cpu-1 dom=cpu-1\\.9back ip=${re(learnt.cpu)}\\n`, "m"));
-		assert.match(ndb, new RegExp(`^sys=term-1 dom=term-1\\.9back ip=${re(learnt.term)}\\n`, "m"));
+		assert.match(ndb, new RegExp(`^sys=cpu-1 dom=cpu-1\\.9back ip=${re(learnt.cpu)} role=cpu\\n`, "m"));
+		assert.match(ndb, new RegExp(`^sys=term-1 dom=term-1\\.9back ip=${re(learnt.term)} role=term\\n`, "m"));
 		assert.match(await cpu.run("ns | grep ' /root'"), /^mount -C \/srv\/boot \/root\s*$/m);
 	});
 

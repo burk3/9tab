@@ -13,11 +13,10 @@
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import { boot } from "../host/kernel.mjs";
-import { loadRootImage, bootConf, machineNvram } from "../host/rootimage.mjs";
+import { bootConf, machineNvram } from "../host/rootimage.mjs";
 import { typeScancodes, scancodes, cursorImage, fitScreen, SCANCODES, KeyMapper } from "../host/screen.mjs";
-import { Node, missing, IMAGE, WASM, WASMJIT } from "./helpers/console.mjs";
+import { Node, missing } from "./helpers/console.mjs";
+import { ScreenNode, RIOGREY, CONSTEAL, count, sleep } from "./helpers/screennode.mjs";
 import { createLoopHub } from "../host/ether.mjs";
 import { firstNode } from "../host/grid.mjs";
 import { nodeConf } from "../host/gridconf.mjs";
@@ -25,142 +24,9 @@ import { nodeConf } from "../host/gridconf.mjs";
 const JIT = process.env.SCREEN_JIT !== "0";
 const skip = missing(JIT);
 if (skip) console.log(`# skipped: ${skip}`);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-/* colours, as the fake screen holds them (RGBA) */
-const RIOGREY = 0x777777;	/* rio's background */
-const CONSTEAL = 0x0d686b;	/* screen.c's console background */
 
 /** devmouse's arrow, the cursor every node starts with */
 const ARROW = { x: -1, y: -1 };
-
-/**
- * A screen for boot(): it keeps the picture the flushes make, the cursors
- * it is given, and the picture as it was when rio's background first
- * arrived (the kernel text before rio).
- */
-class FakeScreen {
-	constructor(width, height) {
-		this.width = width;
-		this.height = height;
-		this.rgba = new Uint8ClampedArray(width * height * 4);
-		this.flushes = 0;
-		/** @type {{x: number, y: number, clr: Uint8Array, set: Uint8Array}[]} */
-		this.cursors = [];
-		/** @type {Uint8ClampedArray|null} */
-		this.beforeRio = null;
-		/** @type {(() => void)[]} */
-		this.waiters = [];
-	}
-	flush(x, y, w, h, rgba) {
-		this.flushes++;
-		if (!this.beforeRio && count(rgba, RIOGREY) > 0) this.beforeRio = this.rgba.slice();
-		for (let r = 0; r < h; r++) this.rgba.set(rgba.subarray(r * w * 4, (r + 1) * w * 4), ((y + r) * this.width + x) * 4);
-		for (const f of this.waiters.splice(0)) f();
-	}
-	cursor(c) {
-		this.cursors.push(c);
-		for (const f of this.waiters.splice(0)) f();
-	}
-	/** RGB at x, y */
-	at(x, y) {
-		const o = (y * this.width + x) * 4;
-		return (this.rgba[o] << 16) | (this.rgba[o + 1] << 8) | this.rgba[o + 2];
-	}
-	/** the fraction of the screen in colour c */
-	share(c, rgba = this.rgba) {
-		return count(rgba, c) / (this.width * this.height);
-	}
-}
-
-/** pixels of colour c (0xRRGGBB) in RGBA data */
-function count(rgba, c) {
-	let n = 0;
-	const r = c >> 16, g = (c >> 8) & 255, b = c & 255;
-	for (let i = 0; i < rgba.length; i += 4) if (rgba[i] === r && rgba[i + 1] === g && rgba[i + 2] === b) n++;
-	return n;
-}
-
-/** A node with a screen: the uart is still its log. */
-class ScreenNode {
-	/**
-	 * @param {{ width?: number, height?: number, conf?: string, image?: boolean, ether?: any, nvram?: Uint8Array, wait?: boolean }} o
-	 *   wait false: start() returns once the kernel runs, not once rio is up
-	 */
-	constructor(o = {}) {
-		this.o = o;
-		this.screen = new FakeScreen(o.width ?? 800, o.height ?? 600);
-		this.text = "";
-		this.dec = new TextDecoder();
-		/** @type {any} */
-		this.k = null;
-		this.exit = null;
-	}
-
-	async start() {
-		const o = this.o;
-		const img = o.image === false ? null : await loadRootImage(new Uint8Array(fs.readFileSync(IMAGE)));
-		this.tree = img?.tree;
-		this.t0 = performance.now();
-		this.k = await boot({
-			wasm: fs.readFileSync(JIT ? WASMJIT : WASM), jit: JIT,
-			conf: o.conf ?? bootConf({ screen: true }).join("\n") + "\n",
-			fs: img?.fs, ether: o.ether, nvram: o.nvram, screen: this.screen,
-			onConsole: (b) => {
-				this.text += this.dec.decode(b, { stream: true });
-				for (const f of this.screen.waiters.splice(0)) f();
-			},
-		});
-		this.k.exited.then((r) => {
-			this.exit = r;
-			for (const f of this.screen.waiters.splice(0)) f();
-		});
-		if (o.wait === false) return this;
-		/* rio is up: its background covers most of the screen */
-		await this.until(() => this.screen.share(RIOGREY) > 0.4, o.image === false ? 240000 : 120000, "rio's background");
-		this.riems = performance.now() - this.t0;
-		/* riostart's shell window (white), which has the focus, and its prompt */
-		await this.until(() => this.screen.share(0xffffff) > 0.1, o.image === false ? 120000 : 60000, "riostart's window");
-		await sleep(2000);
-		return this;
-	}
-
-	/** wait until pred() holds, rechecked on every flush, cursor and console write */
-	until(pred, ms = 30000, what = "a condition") {
-		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => reject(new Error(`timeout waiting for ${what}; log:\n${this.text.slice(-2000)}`)), ms);
-			const check = () => {
-				if (this.exit) {
-					clearTimeout(timer);
-					reject(new Error(`kernel exited: ${this.exit.reason} ${this.exit.message ?? ""}\n${this.text.slice(-2000)}`));
-				} else if (pred()) {
-					clearTimeout(timer);
-					resolve(undefined);
-				} else
-					this.screen.waiters.push(check);
-			};
-			check();
-		});
-	}
-
-	/** wait until a file of the tree holds text */
-	async file(tree, path, ms = 30000) {
-		const end = performance.now() + ms;
-		for (;;) {
-			const n = tree.walk(path);
-			if (n && !n.isDir) {
-				const t = new TextDecoder().decode(await tree.readFile(path));
-				if (t.endsWith("\n")) return t;
-			}
-			if (performance.now() > end) throw new Error(`no ${path} after ${ms} ms; log:\n${this.text.slice(-2000)}`);
-			await sleep(200);
-		}
-	}
-
-	stop() {
-		this.k?.stop();
-	}
-}
 
 /**
  * Key events for typing s on a keyboard: German (QWERTZ) codes by
@@ -265,7 +131,7 @@ describe(`a terminal with a screen${JIT ? " (JIT)" : ""}`, { skip: !!skip }, () 
 
 	test("drawing: kernel text on the screen before rio, rio's background after", () => {
 		const s = n.screen;
-		assert.ok(s.share(RIOGREY) > 0.4, `rio's grey covers ${(100 * s.share(RIOGREY)).toFixed(1)}% of the screen`);
+		assert.ok(s.share(RIOGREY) > 0.25, `rio's grey covers ${(100 * s.share(RIOGREY)).toFixed(1)}% of the screen`);
 		const pre = /** @type {Uint8ClampedArray} */ (s.beforeRio);
 		assert.ok(pre, "nothing was drawn before rio");
 		/* screen.c's console: the teal border round a white window holding black text */
@@ -275,7 +141,7 @@ describe(`a terminal with a screen${JIT ? " (JIT)" : ""}`, { skip: !!skip }, () 
 		assert.match(n.text, /Plan 9\r?\n/);
 		assert.match(n.text, /^bootfs: /m);
 		/* no console=0 on a node with a screen: kbdfs reads the keyboard, riostart opens no console window */
-		assert.doesNotMatch(n.text, /term% /);
+		assert.doesNotMatch(n.text, /^[A-Za-z0-9][\w.-]*% /m);
 		assert.equal(n.k.stats.screen.cursors >= 1, true);
 	});
 

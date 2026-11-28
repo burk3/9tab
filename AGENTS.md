@@ -149,8 +149,11 @@ something it states, change the statement in the same piece of work.
   (`ip/dhcpd 10.9.0.100 100`; with `fstcp=1`, also an unauthenticated 9fs
   on tcp564 as none, for `nobootprompt=tcp` debugging) and
   `/lib/ndb/grid`: the first node's static entry (`sys= dom= ether=
-  ip=10.9.0.1`), and a `sys= dom= ip=` entry (no `ether=`) for every other
-  node in the peers list that dhcpd has given an address. Addresses come
+  ip=10.9.0.1 role=first`), and a `sys= dom= ip= role=` entry (no
+  `ether=`) for every other node in the peers list that dhcpd has given
+  an address, `role=cpu` for a node whose hello says `cpu`, else
+  `role=term` (ndb/cs, dhcpd and `ipconfig -N` ignore the attribute; the
+  `grid` program shows it). Addresses come
   only from dhcpd's pool: the host reads dhcpd's own lease records
   (`/lib/ndb/dhcp/<ip>`: lease end, client id `id01<mac>`) as dhcpd writes
   them, and falls back to a peer's `device.ip` only for an address no
@@ -495,11 +498,11 @@ node tools/build.mjs            # everything that is stale -> build/9back.wasm, 
 node host/cli.mjs [--jit]       # boot it under Node (Ctrl-] quits); --hub mode: JIT unless --no-jit
 node tools/mkseedroot.mjs       # root image from the seed (tools/root.proto; --full) -> build/root.tar.gz and the same tar plain, build/root.tar (for the hub to compress)
 node host/cli.mjs --root build/root.tar.gz   # boot the stock way onto that tree (behind #Z) [--service cpu] [--key k] [--state dir]
-node tools/mkarm64.mjs          # rebuild the checked-in arm64 binaries in the 9front VM (QEMU)
+node tools/mkarm64.mjs          # rebuild the checked-in arm64 binaries in the 9front VM (QEMU): #/boot's boot, kbdfs, grid
 node --test test/               # tests
 ```
 
-`SEED` (environment variable) names the seed tar (default `vendor/seed/9front-arm64.tar`, else the main checkout's), for every tool that reads it. `ZIG` (environment variable) names the zig binary; default: `vendor/zig/zig`
+`SEED` (environment variable) names the seed tar (default `vendor/seed/9front-arm64.tar`, else the main checkout's), for every tool that reads it. `tools/p9vm.mjs` (the 9front VM) takes its image and kernel from this tree's `vendor/`, else from the main checkout's (`git rev-parse --git-common-dir`), read-only (`snapshot=on`). `ZIG` (environment variable) names the zig binary; default: `vendor/zig/zig`
 if it exists, else `zig` on PATH. The build must work on Windows (Git Bash
 or PowerShell), Linux and macOS: no `make`, no shell-only scripts, no
 symlinks, LF line endings everywhere. No path component in the repository (or a tool's output tree) may be a Windows reserved name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, any case, any extension): where a tree mirrors Plan 9 paths (`root/`, `sys/`, `build/seedfs`) such a component is stored with one more leading underscore (`aux` -> `_aux`, `_aux` -> `__aux`), and `tools/hostpath.mjs` maps it back; `test/paths.test.mjs` enforces it.
@@ -569,10 +572,22 @@ every new kernel-stack high-water mark). Without a root and
 
 The overlay `root/` holds files 9back adds to or replaces in the root
 image (and the bootfs takes binaries from): a patched kbdfs
-(`sys/src/cmd/_aux/kbdfs`, built by `tools/mkarm64.mjs`), glenda's
+(`sys/src/cmd/_aux/kbdfs`, built by `tools/mkarm64.mjs`), `/arm64/bin/grid`
+(`sys/src/cmd/grid.c`, built by `tools/mkarm64.mjs`: a rio program
+listing the nodes of `/lib/ndb/grid`, re-read when its qid or mtime
+changes, polled every second; one row each with name, role and address
+(the address, then the role, left out when the window is too narrow), a
+mark on its own node's row (by address, else by sysname); button 1 on a
+`first` or `cpu` row, released on it, opens a window with `rcpu -h
+<name>` through `/dev/wctl` `new -r ...`, button 3 there a menu of
+`shell` and `stats` (`stats -lmisce <name>`, which rimports that node);
+`term` rows are grey and do nothing), glenda's
 profile (rio when there is a screen, `#i` and `#m`; else it stays on the
-console) and riostart (its windows made through wctl one after the other,
-so the shell's window has the focus), a quiet screenrc,
+console; the prompt is `$sysname% `, on a terminal and in an rcpu
+session alike, with a function of that name so a pasted prompt line runs)
+and riostart (its windows made through wctl one after the other,
+so the shell's window has the focus: stats, `grid` beside it, cut to the
+screen's width from `/dev/draw/new`, then the shell below both), a quiet screenrc,
 `cpurc.local`/`termrc.local` (bind `#Z` after `/dev`) and GMT as
 `/adm/timezone/local`. Attributes: `tools/rootsrc.mjs`. The host serves
 the image with `host/rootimage.mjs`: group membership from the image's

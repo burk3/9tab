@@ -19,6 +19,8 @@ export const WASM = path.join(ROOT, "build", "9back.wasm");
 export const WASMJIT = path.join(ROOT, "build", "9back-jit.wasm");
 export const IMAGE = path.join(ROOT, "build", "root.tar.gz");
 export const PROMPT = "9b% ";
+/** a terminal's shell prompt at the end of the console: glenda's profile names the node (`term-1% `) */
+export const TERMPROMPT = /(?:^|\n)[A-Za-z0-9][\w.-]*% $/;
 
 /** Why a root-image test cannot run, or null. */
 export function missing(jit = false) {
@@ -94,7 +96,7 @@ export class Node {
 			for (const w of this.waiters.splice(0)) w();
 		});
 		this.loadms = this.t0 - t0;
-		const shell = service === "cpu" ? /# $/ : /term% $/;
+		const shell = service === "cpu" ? /# $/ : TERMPROMPT;
 		await this.until((t) => shell.test(t), 0, o.bootms ?? 120000);
 		this.bootms = performance.now() - this.t0;
 		this.bootreads = { ...reads };

@@ -19,7 +19,9 @@
  *   dhcpd does not reconcile with its pool. A node is listed while it is
  *   in the peers list (a kernel reboot keeps its port, MAC and, from
  *   dhcpd's binding by client id, its address); one that leaves is
- *   dropped. Names: `names()` below. ndb/cs on every node sees a new file
+ *   dropped. Every entry ends `role=first`, `role=cpu` or `role=term`
+ *   (from the peers list; ndb/cs, dhcpd and ipconfig ignore it): the
+ *   grid program (sys/src/cmd/grid.c) shows it. Names: `names()` below. ndb/cs on every node sees a new file
  *   by itself (libndb re-opens a database file whose qid changed before
  *   each search), so nothing writes `refresh` to /net/cs.
  *
@@ -167,7 +169,7 @@ export function firstNode(tree, o) {
 		'# no authentication, no encryption, served as none; only when the\n' +
 		'# boot configuration says fstcp=1 (debugging)\n' +
 		"if(~ $fstcp 1)\n\taux/listen1 'tcp!*!564' /bin/auth/none /bin/exportfs -r /root &\n"), { mode: 0o775, uid: 'sys', gid: 'sys' });
-	/** @type {Array<{ mac?: string, name?: string, device?: any }>} */
+	/** @type {Array<{ mac?: string, name?: string, role?: string, device?: any }>} */
 	let peers = [];
 	/** mac hex -> { name, ip } as last written */
 	let listed = new Map();
@@ -192,15 +194,21 @@ export function firstNode(tree, o) {
 			owner.set(ip, mac);
 			addr.set(mac, ip);
 		}
-		const next = new Map([[fmac, { name: o.name, ip: FIRST }]]);
+		/** mac -> role from the node's hello (anything but cpu is a term: it serves nothing) */
+		const role = new Map();
+		for (const p of peers) {
+			const mac = macHex(p.mac ?? '');
+			if (!role.has(mac)) role.set(mac, p.role === 'cpu' ? 'cpu' : 'term');
+		}
+		const next = new Map([[fmac, { name: o.name, ip: FIRST, role: 'first' }]]);
 		for (const [mac, ip] of [...addr].sort((a, b) => ipNum(a[1]) - ipNum(b[1])))
-			next.set(mac, { name: /** @type {string} */ (named.get(mac)), ip });
+			next.set(mac, { name: /** @type {string} */ (named.get(mac)), ip, role: role.get(mac) ?? 'term' });
 		let s = '# 9back: written by the first node\'s host, one entry per node in the grid;\n' +
 			'# the first node\'s is static, the others have the address dhcpd gave them\n';
 		for (const [mac, n] of next)
 			s += mac === fmac
-				? `sys=${n.name} dom=${n.name}.${authdom} ether=${mac} ip=${n.ip}\n`
-				: `sys=${n.name} dom=${n.name}.${authdom} ip=${n.ip}\n`;
+				? `sys=${n.name} dom=${n.name}.${authdom} ether=${mac} ip=${n.ip} role=${n.role}\n`
+				: `sys=${n.name} dom=${n.name}.${authdom} ip=${n.ip} role=${n.role}\n`;
 		listed = next;
 		if (s === last) return false;
 		last = s;
@@ -222,9 +230,9 @@ export function firstNode(tree, o) {
 	write();
 	return {
 		/**
-		 * The grid view changed (port.peers: { mac, name, device }). Returns
+		 * The grid view changed (port.peers: { mac, name, role, device }). Returns
 		 * whether the file changed.
-		 * @param {Array<{ mac?: string, name?: string, device?: any }>} list
+		 * @param {Array<{ mac?: string, name?: string, role?: string, device?: any }>} list
 		 */
 		update(list) {
 			peers = Array.isArray(list) ? list : [];

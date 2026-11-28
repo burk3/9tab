@@ -27,7 +27,7 @@ const firstPeer = { id: "f", mac: FM, name: "fs", role: "first", since: 1 };
 test("the first node alone: its static entry", () => {
 	const t = tree();
 	firstNode(t, { name: "fs", mac: FM, key: KEY });
-	assert.deepEqual(entries(t), [`sys=fs dom=fs.9back ether=${macHex(FM)} ip=10.9.0.1`]);
+	assert.deepEqual(entries(t), [`sys=fs dom=fs.9back ether=${macHex(FM)} ip=10.9.0.1 role=first`]);
 	assert.match(new TextDecoder().decode(t.readFile("/cfg/fs/cpustart")), /^ip\/dhcpd 10\.9\.0\.100 100$/m);
 });
 
@@ -47,7 +47,7 @@ test("lease before hello, hello before lease: the same entry", async () => {
 			bind(t, "10.9.0.199", A);
 			await tick();
 		}
-		assert.deepEqual(entries(t).slice(1), ["sys=cpu-a dom=cpu-a.9back ip=10.9.0.199"], order);
+		assert.deepEqual(entries(t).slice(1), ["sys=cpu-a dom=cpu-a.9back ip=10.9.0.199 role=cpu"], order);
 		assert.equal(g.nodes.get("cpu-a"), "10.9.0.199");
 	}
 });
@@ -69,15 +69,33 @@ test("a node that leaves is dropped; one that comes back with its MAC gets its e
 	const g = firstNode(t, { name: "fs", mac: FM, key: KEY });
 	bind(t, "10.9.0.199", A);
 	bind(t, "10.9.0.198", B);
-	g.update([firstPeer, peer(A, "cpu-a", 2), peer(B, "term-b", 3)]);
+	g.update([firstPeer, peer(A, "cpu-a", 2), peer(B, "term-b", 3, { role: "term" })]);
 	assert.equal(entries(t).length, 3);
 	g.update([firstPeer, peer(A, "cpu-a", 2)]);
-	assert.deepEqual(entries(t).slice(1), ["sys=cpu-a dom=cpu-a.9back ip=10.9.0.199"]);
+	assert.deepEqual(entries(t).slice(1), ["sys=cpu-a dom=cpu-a.9back ip=10.9.0.199 role=cpu"]);
 	// a different node takes term-b's old address (its lease ran out): no stale entry
 	bind(t, "10.9.0.198", C);
-	g.update([firstPeer, peer(A, "cpu-a", 2), peer(C, "term-c", 4)]);
+	g.update([firstPeer, peer(A, "cpu-a", 2), peer(C, "term-c", 4, { role: "term" })]);
 	await tick();
-	assert.deepEqual(entries(t).slice(1), ["sys=term-c dom=term-c.9back ip=10.9.0.198", "sys=cpu-a dom=cpu-a.9back ip=10.9.0.199"]);
+	assert.deepEqual(entries(t).slice(1), ["sys=term-c dom=term-c.9back ip=10.9.0.198 role=term", "sys=cpu-a dom=cpu-a.9back ip=10.9.0.199 role=cpu"]);
+});
+
+test("role=: first, cpu or term from the peers list; anything else is a term", async () => {
+	const t = tree();
+	const g = firstNode(t, { name: "fs", mac: FM, key: KEY });
+	bind(t, "10.9.0.100", A);
+	bind(t, "10.9.0.101", B);
+	bind(t, "10.9.0.102", C);
+	g.update([firstPeer, peer(A, "cpu-a", 2), peer(B, "term-b", 3, { role: "term" }), peer(C, "odd-c", 4, { role: "first" })]);
+	assert.deepEqual(entries(t), [
+		`sys=fs dom=fs.9back ether=${macHex(FM)} ip=10.9.0.1 role=first`,
+		"sys=cpu-a dom=cpu-a.9back ip=10.9.0.100 role=cpu",
+		"sys=term-b dom=term-b.9back ip=10.9.0.101 role=term",
+		"sys=odd-c dom=odd-c.9back ip=10.9.0.102 role=term",
+	]);
+	/* the terminal leaves: its row goes, the others stay as they were */
+	assert.equal(g.update([firstPeer, peer(A, "cpu-a", 2), peer(C, "odd-c", 4, { role: "first" })]), true);
+	assert.deepEqual(entries(t).map((l) => l.split(" ")[0]), ["sys=fs", "sys=cpu-a", "sys=odd-c"]);
 });
 
 test("never two nodes with one address, never one node with two", async () => {
@@ -88,10 +106,10 @@ test("never two nodes with one address, never one node with two", async () => {
 	bind(t, "10.9.0.151", A, 2000);
 	// B says it has A's address (device.ip); dhcpd's record says otherwise
 	g.update([firstPeer, peer(A, "cpu-a", 2), peer(B, "cpu-b", 3, { device: { ip: "10.9.0.151" } })]);
-	assert.deepEqual(entries(t).slice(1), ["sys=cpu-a dom=cpu-a.9back ip=10.9.0.151"]);
+	assert.deepEqual(entries(t).slice(1), ["sys=cpu-a dom=cpu-a.9back ip=10.9.0.151 role=cpu"]);
 	// without any record, what a node says of itself is taken
 	g.update([firstPeer, peer(A, "cpu-a", 2), peer(B, "cpu-b", 3, { device: { ip: "10.9.0.160" } })]);
-	assert.deepEqual(entries(t).slice(1), ["sys=cpu-a dom=cpu-a.9back ip=10.9.0.151", "sys=cpu-b dom=cpu-b.9back ip=10.9.0.160"]);
+	assert.deepEqual(entries(t).slice(1), ["sys=cpu-a dom=cpu-a.9back ip=10.9.0.151 role=cpu", "sys=cpu-b dom=cpu-b.9back ip=10.9.0.160 role=cpu"]);
 	// records that are not ether clients' are ignored
 	t.writeFile("/lib/ndb/dhcp/10.9.0.170", "2147483647\ndeclined by id01020000000000aa\n");
 	t.writeFile("/lib/ndb/dhcp/10.9.0.171", "");

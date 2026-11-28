@@ -13,7 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { Node, missing, ROOT, PROMPT } from "./helpers/console.mjs";
+import { Node, missing, ROOT, PROMPT, TERMPROMPT } from "./helpers/console.mjs";
 import { createHub } from "../server/hub.mjs";
 
 const JIT = process.env.GRID_JIT !== "0";
@@ -57,7 +57,7 @@ class ProcNode extends Node {
 
 	/** wait for the shell's prompt after `from`, then take it over */
 	async prompt(from) {
-		await this.until((t) => (this.o.service === "cpu" ? /# $/ : /term% $/).test(t), from, 240000);
+		await this.until((t) => (this.o.service === "cpu" ? /# $/ : TERMPROMPT).test(t), from, 240000);
 		await this.quiet(800, 15000);
 		await this.type(`prompt=('9b'^'% ' '	')`);
 	}
@@ -112,6 +112,6 @@ describe("a grid's files survive its first node", { skip: skip ?? false }, () =>
 		await term.prompt(term.text.indexOf("the first node is back", from));
 		assert.equal((await term.run("cat /net/ndb | sed -n 's/^ip=([^ ]*) .*/\\1/p'")).trim(), ip, "the same address");
 		assert.equal(await term.run("cat /usr/glenda/joiner.txt"), "written by the joiner\n");
-		assert.match(await again.run("cat /lib/ndb/grid"), new RegExp(`^sys=term-a dom=term-a\\.9back ip=${ip.replace(/\./g, "\\.")}$`, "m"));
+		assert.match(await again.run("cat /lib/ndb/grid"), new RegExp(`^sys=term-a dom=term-a\\.9back ip=${ip.replace(/\./g, "\\.")} role=term$`, "m"));
 	});
 });

@@ -3,7 +3,15 @@
 # shell's window, made last, has the focus (9front's stats window is
 # made asynchronously and could take it)
 window -r 0 0 161 117 stats -lmisce
-window -miny 130
+
+# the grid's nodes beside stats, cut to the screen's width (a phone's
+# is narrow); the screen's rectangle is /dev/draw/new's fields 5-8
+s=`{read -c 144 /dev/draw/new >[2]/dev/null}
+gx=481
+if(~ $#s 12 && test $s(7) -lt $gx)
+	gx=$s(7)
+window -r 161 0 $gx 200 grid
+window -miny 210
 
 # run a system shell on the serial console
 ~ $#console 0 || window -scroll console
