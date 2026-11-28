@@ -213,7 +213,7 @@ Plan 9 C changes made in the forked sources so that clang builds them
   `RWLock`, `Rendez`), passed as `lock(&x->Lock)`, `&x.QLock`. Embeddings
   whose fields are also used directly keep both views:
   `union { Ref; Ref Ref; };` (also `Timer`, `Chachastate`, `Link`, `Ent`,
-  pool's `Bhdr`), so `c->ref` and `incref(&c->Ref)` both work. Field names
+  pool's `Bhdr`, libsec's `AESGCMstate.AESstate`), so `c->ref` and `incref(&c->Ref)` both work. Field names
   that collided through two anonymous levels get an explicit field
   (`Proc.pc`, which Plan 9 C resolved to the Timer's lock pc).
 - **No indirect-call mismatches.** Never cast a function pointer; make the
@@ -232,6 +232,16 @@ Plan 9 C changes made in the forked sources so that clang builds them
 - **Labels.** `waserror()` is `setjmp` on `Proc.errlab[i].jb` (macros in
   `fns.h`, so the label is in the caller's frame); `Label` has no sp/pc.
   `setlabel`/`gotolabel` exist only for that.
+- **Locals across waserror.** A local assigned after `waserror()` and
+  read by its handler must be `volatile` (`Chan *volatile c;` in
+  `namec`): clang -O2 forwards the value the variable had at the
+  `setjmp` into the handler, even when its address was taken (Plan 9
+  relied on `saveregisters()`, a no-op here). Symptom: the handler
+  closes a stale Chan, `panic: cclose 0x0`.
+- **sizeof in print.** `sizeof`/`nelem` are 64 bits: cast to `int` for
+  `%d` (`-Wno-format` hides the mismatch).
+- **abort** (`libc/9sys/abort.c`) traps (`__builtin_trap`): a nil load
+  does not fault.
 - **Image symbols.** `etext`/`edata`/`end` do not exist; use wasm-ld's
   `__data_end` and `__heap_base`. `getcallerpc` returns 0.
 - **No preemption.** Code that waits for a clock interrupt to stop a

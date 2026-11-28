@@ -73,6 +73,7 @@ extern void bootargsinit(void);
 extern int isaconfig(char*, int, ISAConf*);
 extern void links(void);
 extern void selftest(void);
+extern void selftestsec(void);
 
 /* trap/mmu/fpu: the user-mode milestone (stubs.c for now) */
 extern void trapinit(void);

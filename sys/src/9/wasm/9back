@@ -12,11 +12,14 @@ dev
 	shr
 	dup
 	uart
+	tls
+	cap
 
 link
 
 misc
 	uartwasm
+	selftestsec
 
 port
 	int cpuserver = 0;
