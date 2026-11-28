@@ -13,8 +13,9 @@
  * - a joiner whose hello name another node has already: its console says
  *   what the grid's ndb calls it instead (grid.mjs names);
  * - a joiner: no root of its own; when the first node leaves the grid its
- *   console says so, and when a first node is back it boots again; when
- *   its own link to the grid goes and comes back its console says that,
+ *   console says so; when the same first node (its kernel boot) is back
+ *   it carries on, when a new one is it boots again; when its own link
+ *   to the grid goes and comes back its console says that,
  *   and it carries on; when the root it booted from is gone (the first
  *   node's kernel is a new one, or the root connection was reset) it
  *   says so and boots again (follow.mjs);
@@ -41,7 +42,7 @@ import { nodeConf } from './gridconf.mjs';
 import { loadRootImage, machineNvram, checkBootConf } from './rootimage.mjs';
 import { firstNode, names, macHex, hostFiles } from './grid.mjs';
 import { openState } from './rootstate.mjs';
-import { followFirst, watchRootReset, GONE, BACK, LOST, LINKED, NEWFIRST, RESET } from './follow.mjs';
+import { followFirst, watchRootReset, GONE, BACK, RETURNED, LOST, LINKED, NEWFIRST, RESET } from './follow.mjs';
 import { watchAddress } from './ipwatch.mjs';
 import { jitUnusable } from './jit.mjs';
 
@@ -175,6 +176,7 @@ export async function runNode(o) {
 	const follow = joiner ? followFirst(o.port, {
 		onGone() { onConsole(enc.encode(GONE)); },
 		onBack() { bootAgain(BACK); },
+		onReturned() { onConsole(enc.encode(RETURNED)); },
 		onLost() { onConsole(enc.encode(LOST)); },
 		onLinked() { onConsole(enc.encode(LINKED)); },
 		onNewFirst() { bootAgain(NEWFIRST); },

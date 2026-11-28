@@ -16,8 +16,13 @@
  *   node was away (below). A short outage leaves the root connection
  *   alive, as TCP retransmits; a long one is caught by watchRootReset.
  * - **the first node leaves** the list while this node is connected (or
- *   is missing from it when the link is back): `onGone`; a first node in
- *   the list again after that: `onBack`.
+ *   is missing from it when the link is back): `onGone`. It may only be
+ *   unreachable for a while (its own link dropped, its tab was frozen),
+ *   so nothing is decided yet. A first node in the list again after that
+ *   with the `boot` this node knew is the same kernel, with its TCP
+ *   connections: `onReturned` (a root connection that died meanwhile is
+ *   watchRootReset's to find). Any other first node, a new boot or one
+ *   that has not announced one: `onBack`.
  * - **the first node's kernel is a new one**: every node's hello carries
  *   `boot`, a random id its host draws for each kernel boot. A first node
  *   whose `boot` differs from the one seen before (while connected, or
@@ -43,7 +48,8 @@ import { FIRST } from './grid.mjs';
 /**
  * @typedef {object} FollowHandlers
  * @property {() => void} [onGone]      the first node left the grid
- * @property {() => void} [onBack]      a first node is back after onGone
+ * @property {() => void} [onBack]      a first node is back after onGone, a new kernel (or one that never said)
+ * @property {() => void} [onReturned]  the same first node (same kernel boot) is back after onGone
  * @property {() => void} [onLost]      this node's own link to the grid is down
  * @property {() => void} [onLinked]    this node's link is back (the grid view is current again)
  * @property {() => void} [onNewFirst]  the first node runs a kernel other than the one this node's root came from
@@ -77,12 +83,13 @@ export function followFirst(port, h) {
 		const g = firstOf(list);
 		if (present && !g) {
 			lost = true;
-			boot = '';
 			h.onGone?.();
 		} else if (!present && g && lost) {
 			lost = false;
+			const same = !!boot && g.boot === boot;
 			boot = g.boot || '';
-			h.onBack?.();
+			if (same) h.onReturned?.();
+			else h.onBack?.();
 		} else if (g && g.boot) {
 			if (boot && g.boot !== boot && !lost) {
 				boot = g.boot;
@@ -196,7 +203,9 @@ export function watchRootReset(port, onReset, o = {}) {
 }
 
 /** What the host prints on a joiner's console when the first node goes. */
-export const GONE = '\n9back: the first node has left the grid: this node\'s root is gone (programs will hang or fail). It boots again when a first node is back.\n';
+export const GONE = '\n9back: the first node has left the grid: programs that use the root will wait. If the same first node comes back, this node carries on; if a new one does, it boots again.\n';
+/** ... when the same first node (the same kernel boot) is back */
+export const RETURNED = '\n9back: the first node is back: carrying on\n';
 export const BACK = '\n9back: the first node is back: booting again\n';
 /** ... when this node's own link to the grid goes and comes back */
 export const LOST = '\n9back: this node has lost its connection to the grid: reconnecting\n';

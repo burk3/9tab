@@ -106,6 +106,35 @@ test("this node's own link: lost and linked, nothing about the first node; its n
 	assert.equal(ev.length, 13);
 });
 
+test("the first node gone and back: the same kernel boot carries on, a new one or none boots again", () => {
+	const p = fakePort([fs1, me]);
+	const ev = [];
+	const f = followFirst(p, { ...handlers(ev), onReturned: () => ev.push("returned") });
+	// its own link dropped (its socket reconnects: a new hub id, the same boot)
+	p.set("open", [me]);
+	p.set("open", [{ ...fs1, id: "f2" }, me]);
+	assert.deepEqual(ev, ["gone", "returned"]);
+	p.set("open", [{ ...fs1, id: "f2" }, me]);
+	assert.deepEqual(ev, ["gone", "returned"], "nothing more while it stays");
+	// a first node with another boot
+	p.set("open", [me]);
+	p.set("open", [{ ...fs1, id: "f3", boot: "b9" }, me]);
+	assert.deepEqual(ev.slice(2), ["gone", "back"]);
+	// a first node that has not announced a boot (a new tab still loading)
+	p.set("open", [me]);
+	p.set("open", [{ ...fs1, id: "f4", boot: "" }, me]);
+	assert.deepEqual(ev.slice(4), ["gone", "back"]);
+	// ... and when it then announces one, that is its first, not a new kernel
+	p.set("open", [{ ...fs1, id: "f4", boot: "b10" }, me]);
+	assert.equal(ev.length, 6);
+	// while this node is away too: gone when its link is back, then the same boot returning carries on
+	p.set("connecting", []);
+	p.set("open", [me]);
+	p.set("open", [{ ...fs1, id: "f5", boot: "b10" }, me]);
+	assert.deepEqual(ev.slice(6), ["lost", "linked", "gone", "returned"]);
+	f.stop();
+});
+
 test("a WebSocket port through a hub server whose link is cut: lost, linked, never gone", async (t) => {
 	const hub = createHub({ root: ".", log: () => {} });
 	const { port } = await hub.listen(0, "127.0.0.1");
