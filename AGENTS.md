@@ -498,7 +498,7 @@ node tools/build.mjs            # everything that is stale -> build/9back.wasm, 
 node host/cli.mjs [--jit]       # boot it under Node (Ctrl-] quits); --hub mode: JIT unless --no-jit
 node tools/mkseedroot.mjs       # root image from the seed (tools/root.proto; --full) -> build/root.tar.gz and the same tar plain, build/root.tar (for the hub to compress)
 node host/cli.mjs --root build/root.tar.gz   # boot the stock way onto that tree (behind #Z) [--service cpu] [--key k] [--state dir]
-node tools/mkarm64.mjs          # rebuild the checked-in arm64 binaries in the 9front VM (QEMU): #/boot's boot, kbdfs, grid
+node tools/mkarm64.mjs          # rebuild the checked-in arm64 binaries in the 9front VM (QEMU): #/boot's boot, kbdfs, grid, mandel
 node --test test/               # tests
 ```
 
@@ -581,7 +581,13 @@ mark on its own node's row (by address, else by sysname); button 1 on a
 `first` or `cpu` row, released on it, opens a window with `rcpu -h
 <name>` through `/dev/wctl` `new -r ...`, button 3 there a menu of
 `shell` and `stats` (`stats -lmisce <name>`, which rimports that node);
-`term` rows are grey and do nothing), glenda's
+`term` rows are grey and do nothing),
+`/arm64/bin/mandel` (`sys/src/cmd/mandel`, built by `tools/mkarm64.mjs`:
+the grid's Mandelbrot farm, run in a terminal's rio window; it feeds
+tiles to a local `mandel -w` and, over `rcpu -h <node> -c 'mandel -w'`,
+to every cpu server in `/lib/ndb/grid` except `role=term` entries,
+re-read every 1.5 s; a worker that dies or stalls is dropped and its
+tiles go back on the queue; protocol in the source), glenda's
 profile (rio when there is a screen, `#i` and `#m`; else it stays on the
 console; the prompt is `$sysname% `, on a terminal and in an rcpu
 session alike, with a function of that name so a pasted prompt line runs)

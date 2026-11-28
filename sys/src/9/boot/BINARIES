@@ -3,6 +3,7 @@
 sys/src/9/wasm/boot	4613	b534b738cd68b3d339ec54eb5798ba21429198825c2e870327986c47e0f86fef	7c -FTVw boot.c; 7l -o boot boot.7
 root/arm64/bin/_aux/kbdfs	212400	2ef1204ad1ed903d698b448b61bb7e5fa970d9f4cc26e03af264c45b11e2e488	mk (kbdfs mkfile: 7c -FTVw kbdfs.c; 7l -o 7.out kbdfs.7)
 root/arm64/bin/grid	215240	9aceedf1eae717f4ac9826bc1e35d56a89991ddcd6632bdd38488af5b2813a56	7c -FTVw grid.c; 7l -o grid grid.7
+root/arm64/bin/mandel	226192	c749ea44a6dcb5893b3fb565103ca98130752ed66f94bf3b45ef2e67c704d33b	mk (mandel mkfile: 7c -FTVw mandel.c; 7l -o 7.out mandel.7)
 # source	sha256
 sys/src/9/boot/boot.c	bd89bebe61a5a41fe88d9532e3ca06c0b114780a95528a3dc30ce9c05ca6823d
 sys/src/cmd/_aux/kbdfs/kbdfs.c	c92403cc280f2fe767c56c43d8dab7541176f0ccc8a5944f7037fcef4de9cb95
@@ -10,3 +11,5 @@ sys/src/cmd/_aux/kbdfs/mkfile	ab2476f109e373bee07e859b24e231b0437eb814ce5b7bf7e6
 sys/src/cmd/_aux/kbdfs/mkfile.mklatin	654d68cb78342734c04d7f2d2c395a2dedb5f3092198c2c2dda51215a3a7be74
 sys/src/cmd/_aux/kbdfs/mklatin.c	c192d82329354db9370fccd21f101ea25d64a6ef5d61189b960233b3d6bf9907
 sys/src/cmd/grid.c	0a3c807e142190bcf9580087aad143755f8c7de34d26f5d5a11f6c2accf87e1f
+sys/src/cmd/mandel/mandel.c	611480f3837cd9b3ab253e9b9a0479e92f17ed177da5d13c5d9a078700879f13
+sys/src/cmd/mandel/mkfile	7100fdfd897b565a16adbf3f211a57d38975dd3a45f82c68afc32829c402bbaf

@@ -1,0 +1,8 @@
+</$objtype/mkfile
+
+BIN=/$objtype/bin
+
+TARG=mandel
+OFILES=mandel.$O
+
+</sys/src/cmd/mkone
