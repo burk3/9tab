@@ -3,15 +3,20 @@
  * The 9back site: the front door (web/index.html with no grid in the
  * fragment), the node view (index.html or join.html with a grid), and the
  * good-tab behaviour around it. One node per tab, run by
- * web/node-worker.mjs. All state is in the URL fragment (host/gridconf.mjs).
+ * web/node-worker.mjs. A node's parameters are in the URL fragment
+ * (host/gridconf.mjs); a grid started here is also saved in this browser
+ * (web/stateidb.mjs: its id, key, first node's name and MAC, and its first
+ * node's files), listed on the front door to resume or delete.
  */
 
 import {
 	newGrid, parseFragment, toFragment, joinUrl, defaultName, describeDevice, deviceSummary, nodeConf, JOIN_ROLES,
 } from '../host/gridconf.mjs';
 import { encodeQR, qrToSvg } from '../host/qr.mjs';
+import { randomMac, macToString } from '../host/ether.mjs';
 import { checkSupport, renderSupport } from './support.mjs';
 import { Console } from './console.mjs';
+import { listGrids, getGrid, putGrid, deleteGrid, firstLock, firstRunning } from './stateidb.mjs';
 
 const app = /** @type {HTMLElement} */ (document.getElementById('app'));
 const page = document.body.dataset.page === 'join' ? 'join' : 'index';
@@ -46,6 +51,35 @@ function duration(ms) {
 /** @param {string} grid */
 const shortGrid = (grid) => grid.slice(0, 8);
 
+/** @param {number} n bytes */
+function bytes(n) {
+	if (n < 1024) return n + ' bytes';
+	if (n < 1 << 20) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB';
+	return (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
+}
+
+/**
+ * Remember a grid this tab runs the first node of (its files are then
+ * saved), unless it is saved already.
+ * @param {{ grid: string, key: string, name: string, conf?: string }} p
+ */
+async function saveGrid(p) {
+	const g = await getGrid(p.grid);
+	if (g) return g;
+	const now = Date.now();
+	const ng = { grid: p.grid, key: p.key, name: p.name, mac: macToString(randomMac()), conf: p.conf ?? '', created: now, used: now, size: 0, count: 0 };
+	await putGrid(ng);
+	return ng;
+}
+
+/** Ask the browser to keep this origin's storage (not evict it under pressure). */
+async function askPersist() {
+	try {
+		const s = /** @type {any} */ (navigator).storage;
+		if (s?.persist && !(await s.persisted?.())) await s.persist();
+	} catch { /* the browser decides; the grid is saved either way */ }
+}
+
 /**
  * Is a hub server behind this origin? It answers /api/grid/<id> with JSON.
  * @param {string} grid
@@ -73,6 +107,7 @@ async function landing(f) {
 	document.title = '9back';
 	const status = h('p', { class: 'checking' }, 'Checking this browser…');
 	const start = h('button', { class: 'primary', type: 'button', disabled: true }, 'Start a grid');
+	const saved = h('section', { class: 'savedgrids' });
 	const errs = f.errors.length
 		? h('p', { class: 'warn', role: 'alert' }, `The link's ${f.errors.join(', ')} ${f.errors.length > 1 ? 'are' : 'is'} not valid, so no grid was joined.`)
 		: null;
@@ -87,11 +122,15 @@ async function landing(f) {
 				+ 'the hub server only switches their ethernet frames. The cluster lives in the tabs.'),
 			h('div', { class: 'actions' }, start),
 			status,
-			h('p', { class: 'fine' }, 'Closing the first node’s tab ends the grid. Nothing is stored: a grid lasts as long as its tabs.'),
+			saved,
+			h('p', { class: 'fine' }, 'The grid’s files are kept in this browser: closing the first node’s tab stops the grid, '
+				+ 'and resuming it here brings its files back; the nodes that joined boot again onto them. '
+				+ 'Nothing is stored on the hub server.'),
 		),
 	);
 	app.replaceChildren(view);
 	start.addEventListener('click', () => {
+		askPersist();
 		const { grid, key } = newGrid();
 		const p = { grid, key, role: 'first', name: defaultName('first'), conf: f.conf, jit: f.jit };
 		history.replaceState(null, '', '#' + toFragment(p));
@@ -103,9 +142,58 @@ async function landing(f) {
 		status.remove();
 		start.disabled = false;
 		start.focus();
+		showSaved();
 	} else {
 		status.replaceWith(renderSupport(rep));
 		start.remove();
+	}
+
+	async function showSaved() {
+		let grids;
+		try {
+			grids = await listGrids();
+		} catch {
+			return;	/* no storage here: nothing saved to show */
+		}
+		if (!grids.length) {
+			saved.replaceChildren();
+			return;
+		}
+		const now = Date.now();
+		saved.replaceChildren(
+			h('h2', { id: 'saved-h' }, 'Saved grids'),
+			h('ul', { class: 'saved', 'aria-labelledby': 'saved-h' }, ...grids.map((g) => h('li', {},
+				h('div', { class: 'l1' }, h('b', {}, g.name || 'fs'), ' ',
+					h('span', { class: 'gridid', title: 'grid id ' + g.grid }, 'grid ' + shortGrid(g.grid))),
+				h('div', { class: 'l2' }, `last used ${duration(now - (g.used || now))} ago · ${bytes(g.size || 0)} saved (${g.count || 0} changes)`),
+				h('div', { class: 'row' },
+					h('button', { type: 'button', class: 'primary', 'aria-label': `Resume grid ${shortGrid(g.grid)}`, onclick: () => resume(g) }, 'Resume'),
+					h('button', { type: 'button', 'aria-label': `Delete grid ${shortGrid(g.grid)}`, onclick: () => remove(g) }, 'Delete'))))));
+	}
+
+	/** @param {import('./stateidb.mjs').SavedGrid} g */
+	function resume(g) {
+		askPersist();
+		const p = { grid: g.grid, key: g.key, role: 'first', name: g.name || defaultName('first'), conf: g.conf ?? '', jit: f.jit };
+		history.replaceState(null, '', '#' + toFragment(p));
+		current = location.hash;
+		runNode(p, false);
+	}
+
+	/** @param {import('./stateidb.mjs').SavedGrid} g */
+	async function remove(g) {
+		if (await firstRunning(g.grid).catch(() => false)) {
+			alert(`The grid ${shortGrid(g.grid)} is running in another tab of this browser. Close that tab first.`);
+			return;
+		}
+		if (!confirm(`Delete the saved grid ${shortGrid(g.grid)} (${g.name || 'fs'}, ${bytes(g.size || 0)})? `
+			+ 'Its files are lost for good, and its join link stops working.')) return;
+		try {
+			await deleteGrid(g.grid);
+		} catch (e) {
+			alert('The grid could not be deleted: ' + (/** @type {Error} */ (e).message || e));
+		}
+		showSaved();
 	}
 }
 
@@ -138,7 +226,23 @@ async function runNode(p, fresh) {
 			h('section', { class: 'body' }, renderSupport(rep))));
 		return;
 	}
-	const ui = nodeView(p, hub, fresh);
+	if (p.role === 'first') {
+		// one first node per grid in this browser: the lock is held while this page lives
+		if (!(await firstLock(p.grid, () => new Promise(() => {})))) {
+			document.title = '9back';
+			app.replaceChildren(h('main', { class: 'door' }, h('header', { class: 'tag' }, h('span', { class: 'brand' }, '9back')),
+				h('section', { class: 'body' },
+					h('h1', {}, 'This grid is already running'),
+					h('p', {}, `The first node of grid ${shortGrid(p.grid)} is running in another tab of this browser. `
+						+ 'A grid has one first node: switch to that tab, or close it and then reload this one.'),
+					h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: () => location.reload() }, 'Reload')))));
+			return;
+		}
+		try {
+			await saveGrid(p);
+		} catch { /* no storage here: the node's console says its files are not saved */ }
+	}
+	const ui = nodeView(p, hub, fresh, () => worker.postMessage({ t: 'export' }));
 	app.replaceChildren(ui.root);
 	const cons = new Console(ui.consoleEl, { onInput: (d) => worker.postMessage({ t: 'input', data: d }) });
 	const device = describeDevice();
@@ -185,12 +289,26 @@ async function runNode(p, fresh) {
 			st.me = m.me;
 			ui.setPeers(st.peers, st.me);
 			break;
+		case 'export': {
+			ui.exported();
+			if (m.error) {
+				cons.note('9back: the export failed: ' + m.error);
+				break;
+			}
+			const url = URL.createObjectURL(new Blob([m.data], { type: 'application/gzip' }));
+			const a = h('a', { href: url, download: `9back-${p.name}-${shortGrid(p.grid)}.tar.gz` });
+			document.body.append(a);
+			a.click();
+			a.remove();
+			setTimeout(() => URL.revokeObjectURL(url), 60000);
+			break;
+		}
 		}
 	};
 	worker.postMessage({
 		t: 'start', role: p.role, name: p.name, grid: p.grid,
 		conf: nodeConf({ role: p.role, name: p.name, grid: p.grid, key: p.key, conf: p.conf }),
-		transport: hub ? 'ws' : 'bc', origin: location.origin, jit: p.jit !== false,
+		transport: hub ? 'ws' : 'bc', origin: location.origin, jit: p.jit !== false, persist: p.role === 'first',
 		hello: { name: p.name, role: p.role, device },
 	});
 	cons.note(`9back: node ${p.name} (${ROLE_LABEL[p.role]}) in grid ${shortGrid(p.grid)}, `
@@ -242,6 +360,8 @@ async function runNode(p, fresh) {
 	document.addEventListener('visibilitychange', () => {
 		if (document.visibilityState === 'hidden') {
 			hiddenAt = performance.now();
+			// the page may never come back (a phone kills hidden tabs): save the first node's files now
+			if (p.role === 'first') worker.postMessage({ t: 'flush' });
 			return;
 		}
 		worker.postMessage({ t: 'visible' });
@@ -277,8 +397,9 @@ async function runNode(p, fresh) {
  * @param {{ grid: string, key: string, role: string, name: string }} p
  * @param {boolean} hub
  * @param {boolean} fresh
+ * @param {() => void} onExport  the first node's files as a .tar.gz
  */
-function nodeView(p, hub, fresh) {
+function nodeView(p, hub, fresh, onExport) {
 	const consoleEl = h('section', { 'aria-label': 'Console' });
 	const kstate = h('span', { class: 'kstate', role: 'status', 'aria-live': 'polite', 'data-state': 'loading' }, 'kernel loading');
 	const counters = h('span', { class: 'counters' });
@@ -344,9 +465,19 @@ function nodeView(p, hub, fresh) {
 		h('summary', {}, h('span', { class: 'ptitle' }, 'grid'), count),
 		h('div', { class: 'pbody' }, h('p', { class: 'transport' }, net), gridWarn, peerList));
 
+	// files panel (first node): saved in this browser, exported on request
+	const exportBtn = h('button', { type: 'button', onclick: () => { exportBtn.disabled = true; exportBtn.textContent = 'Exporting…'; onExport(); } },
+		'Export the files (.tar.gz)');
+	const filesPanel = p.role === 'first' ? h('details', { class: 'panel files' },
+		h('summary', {}, h('span', { class: 'ptitle' }, 'files'), h('span', { class: 'pnote' }, 'saved in this browser')),
+		h('div', { class: 'pbody' },
+			h('p', { class: 'fine' }, 'Every file of the grid is kept in this browser as it changes; '
+				+ 'start this grid again from the front door (Resume) to bring it back.'),
+			exportBtn)) : null;
+
 	const main = h('main', { class: 'node' + (fresh ? ' fresh' : '') },
 		h('div', { class: 'cpane' }, consoleEl, h('div', { class: 'status' }, kstate, counters)),
-		h('aside', { class: 'side', 'aria-label': 'Grid' }, joinPanel, gridPanel));
+		h('aside', { class: 'side', 'aria-label': 'Grid' }, joinPanel, gridPanel, filesPanel));
 	joinPanel.querySelector('summary')?.addEventListener('click', () => main.classList.remove('fresh'));
 
 	const root = h('div', { class: 'nodeview' },
@@ -359,6 +490,10 @@ function nodeView(p, hub, fresh) {
 
 	return {
 		root, consoleEl, kstate, counters,
+		exported() {
+			exportBtn.disabled = false;
+			exportBtn.textContent = 'Export the files (.tar.gz)';
+		},
 		/** @param {boolean} hubbed @param {string} state */
 		setNet(hubbed, state) {
 			net.textContent = (hubbed ? 'hub server' : 'this browser only (BroadcastChannel)') + ' · '

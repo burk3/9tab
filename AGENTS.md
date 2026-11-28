@@ -81,7 +81,10 @@ something it states, change the statement in the same piece of work.
    a suspending import with a timeout.
 10. **Root file system**: served by the host over 9P2000 through a kernel
     channel device, from an in-memory tree loaded from a root image. The
-    kernel's own `#/` carries only what is needed to mount it.
+    kernel's own `#/` carries only what is needed to mount it. A grid's
+    first node keeps its tree: the host saves the tree's difference from
+    the image in a state store and applies it on top of the image at the
+    next load (see "Persistent root").
 11. **Network**: a virtual ethernet device per node; the host forwards
     raw frames through an *ether port* (`send(frame)`, `onframe`, `mac`,
     `close()`), and the kernel never knows which transport is behind it.
@@ -97,7 +100,8 @@ something it states, change the statement in the same piece of work.
 
 "Open a page, become a node", the Plan 9 way: the cluster is in the tabs.
 `host/node.mjs` (`runNode`) runs one node, as a tab's worker and the CLI
-(`node host/cli.mjs --hub URL --grid ID --key K --role R`) do.
+(`node host/cli.mjs --hub URL --grid ID --key K --role R`, a first node
+`[--state DIR]`) do.
 
 - **Kernel**: a node runs user code with kwemu's JIT
   (`build/9back-jit.wasm`) unless the page fragment says `jit=0` or the
@@ -154,6 +158,28 @@ something it states, change the statement in the same piece of work.
   (tcp17019) and tcp17020; terminals serve neither. ndb/cs on every node resolves the names (the
   shared `/lib/ndb/grid`). All nodes share one writable root (the first
   node's tree, as glenda); `/tmp` is per node.
+- **The first node's files persist** (see "Persistent root"): in a tab, in
+  this browser's IndexedDB; on the CLI, in `--state <dir>`. Closing or
+  reloading the first node's tab, or quitting or killing its CLI, loses
+  at most the last second of writes; starting it again on the same state
+  (same grid id, key, name and MAC) brings every file back, dhcpd's
+  leases included, so joiners boot again onto the same files with the
+  same addresses. The files the host writes at every boot (`/adm/keys`,
+  `/lib/ndb/grid`, `/cfg/<first>/cpustart`: `hostFiles` in
+  `host/grid.mjs`) are not saved: they derive from the key, the name and
+  the peers, and are written afresh.
+- **Saved grids in a browser** (`web/stateidb.mjs`, `web/app.mjs`):
+  starting a grid saves its id, join key, first node's name and MAC in
+  this origin's IndexedDB (the key stays in the browser, as the fragment
+  does; it is never logged or sent to the hub) and asks for durable
+  storage (`navigator.storage.persist()`). The front door lists the saved
+  grids (name, id prefix, when last used, saved size) with Resume (boots
+  the first node again on the same fragment) and Delete (asks first;
+  refused while the grid runs). Opening a first node's URL again resumes
+  it too. One first node per grid per browser: the page holds the Web
+  Lock `9back.first.<grid>`, and a second tab says the grid is already
+  running instead of booting. The first node's page can export the whole
+  tree as a `.tar.gz`.
 - **Failure**: a joiner whose key is wrong prints tlsclient's
   `auth_proxy ... bad key` three times, then `bootrc: tls boot failed 3
   times; powering off` and halts. When the first node leaves the grid,
@@ -279,13 +305,54 @@ and sizes, `i64`, so JS receives BigInt.
 Later tables (9P channel device, ethernet, framebuffer/input) are added by
 the work that introduces them, in this section, before the code is written.
 
+## Persistent root
+
+`host/rootstate.mjs` (`openState(tree, store, { exclude, onLine })`)
+makes a tree loaded from a root image persistent. The saved state is the
+difference from the image, one record per path:
+`{ path, kind: 'file', mode, uid, gid, muid, mtime, data }` (the whole
+content), `{ path, kind: 'dir', mode, uid, gid, muid, mtime, fresh }`
+(`fresh`: not the image's directory, so the image's entries under it do
+not show through) or `{ path, kind: 'gone' }` (a tombstone). A path with
+no record shows the image's current version (a rebuilt image shows
+through); a path with one keeps the user's version. Loading applies the
+records in path order onto the freshly loaded image, before anything
+else writes the tree. The tree's change events mark paths (a directory
+rename marks both subtrees); a flush computes each marked path's record
+against the image snapshot taken at load (none when it is the image's
+again) and commits them as one batch. Write-behind: a change is flushed
+at most `FLUSHMS` (1 s) after it, and at once when the kernel halts,
+reboots or is stopped (`runNode`, the CLI), when the page is hidden or
+closing (worker messages `flush`, `close`). A failing store (unavailable,
+full, failing) is not fatal: the node runs on in memory and its console
+gets one line, `9back: the grid's files are not being saved (<why>);
+they live in this node's memory only`; flushes are retried every 30 s
+and a success says `... being saved again`.
+
+The storage interface, `StateStore`:
+
+| Method | Does |
+| --- | --- |
+| `load() -> Promise<StateRecord[]>` | Every saved record. |
+| `commit({ put, del }) -> Promise<void>` | One atomic batch: records to write (replacing the path's record) and paths whose record goes. All or nothing. |
+| `clear() -> Promise<void>` | Forget the state. |
+
+Implementations: `MemoryStore` (`host/rootstate.mjs`, tests);
+`DirStore` (`host/statedir.mjs`, Node-only, loaded only by `host/cli.mjs`
+and tests: numbered batch files written to `.tmp`, fsynced, renamed, the
+directory fsynced; replayed from the newest base batch; compacted into a
+new base batch when the batches hold over twice the live data; plus
+`meta.json`, the CLI first node's grid, name and MAC); `IdbStore`
+(`web/stateidb.mjs`, window and Worker: database `9back`, stores `grids`
+and `files` keyed `[grid, path]`; a commit is one transaction).
+
 ## Building and running
 
 ```sh
 node tools/build.mjs            # everything that is stale -> build/9back.wasm, build/9back-jit.wasm
 node host/cli.mjs [--jit]       # boot it under Node (Ctrl-] quits); --hub mode: JIT unless --no-jit
 node tools/mkseedroot.mjs       # root image from the seed (tools/root.proto; --full) -> build/root.tar.gz
-node host/cli.mjs --root build/root.tar.gz   # boot the stock way onto that tree (behind #Z) [--service cpu] [--key k]
+node host/cli.mjs --root build/root.tar.gz   # boot the stock way onto that tree (behind #Z) [--service cpu] [--key k] [--state dir]
 node tools/mkarm64.mjs          # rebuild the checked-in arm64 binaries in the 9front VM (QEMU)
 node --test test/               # tests
 ```

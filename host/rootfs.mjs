@@ -536,6 +536,9 @@ export function loadTar(tree, bytes, opts = {}) {
 	const prefix = splitPath(opts.prefix ?? '/');
 	const base = prefix.length ? tree.mkdir('/' + prefix.join('/')) : tree.root;
 	const res = { files: 0, dirs: 0, skipped: /** @type {string[]} */ ([]) };
+	/** directories' times, set again at the end: creating their entries moved them to the load's */
+	/** @type {Array<[Node, number]>} */
+	const times = [];
 	for (const e of untar(bytes)) {
 		let parts;
 		try {
@@ -549,6 +552,7 @@ export function loadTar(tree, bytes, opts = {}) {
 		if (e.type === 'dir') {
 			if (parts.length === 0) tree._setAttrs(base, attrs, true);
 			else tree.mkdir(path, attrs);
+			if (e.mtime) times.push([parts.length ? /** @type {Node} */ (tree.walk(path)) : base, e.mtime]);
 			res.dirs++;
 		} else if (e.type === 'file' && parts.length) {
 			const n = tree.walk(path);
@@ -559,5 +563,6 @@ export function loadTar(tree, bytes, opts = {}) {
 			res.skipped.push(e.name);
 		}
 	}
+	for (const [n, t] of times) n.mtime = n.atime = t;
 	return res;
 }

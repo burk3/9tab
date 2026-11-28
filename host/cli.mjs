@@ -3,14 +3,23 @@
 // Boot 9back under Node with the terminal as its console.
 //
 //	node host/cli.mjs [--jit] [-w kernel.wasm] [-c key=value]... [--conf file]
-//		[--root image.tar[.gz]] [--service cpu|terminal] [--key secret]
-//	node host/cli.mjs --hub http://host:port --grid id --key joinkey --role first|cpu|term [--name sysname] [--root image] [--no-jit]
+//		[--root image.tar[.gz]] [--state dir] [--service cpu|terminal] [--key secret]
+//	node host/cli.mjs --hub http://host:port --grid id --key joinkey --role first|cpu|term [--name sysname] [--root image] [--state dir] [--no-jit]
 //
 // --root serves the image's tree over 9P behind #Z (host/rootimage.mjs)
 // and boots the stock way onto it: nobootprompt=host, user=glenda,
 // service=terminal unless --service says cpu.  A cpu server gets an
 // nvram (#Z/nvram, nvram=#Z/nvram) whose key derives from --key, or from
 // a random secret.  -c lines come after these and win.
+//
+// --state dir keeps the root tree's changes in a directory
+// (host/statedir.mjs; host/rootstate.mjs: what differs from the image),
+// for --root and for a --hub first node: the next start on the same
+// directory, with the same or a rebuilt image, has every file written
+// before.  Changes are saved about a second after they are made and when
+// the kernel halts, reboots or is quit; a kill loses at most that second.
+// A --hub first node keeps its MAC there too (meta.json), so its grid's
+// joiners find it again.
 //
 // --hub runs one node of a grid (host/node.mjs, AGENTS.md "Grid and join")
 // over the hub server: the first node (with --root, default
@@ -34,7 +43,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const QUIT = 0x1d; // Ctrl-]
 
 function usage() {
-	process.stderr.write("usage: node host/cli.mjs [--jit] [-w kernel.wasm] [-c key=value]... [--conf file] [--root image.tar[.gz]] [--service cpu|terminal] [--key secret]\n       node host/cli.mjs --hub url --grid id --key joinkey --role first|cpu|term [--name sysname] [--root image] [--no-jit]\n");
+	process.stderr.write("usage: node host/cli.mjs [--jit] [-w kernel.wasm] [-c key=value]... [--conf file] [--root image.tar[.gz]] [--state dir] [--service cpu|terminal] [--key secret]\n       node host/cli.mjs --hub url --grid id --key joinkey --role first|cpu|term [--name sysname] [--root image] [--state dir] [--no-jit]\n");
 	process.exit(1);
 }
 
@@ -43,6 +52,7 @@ let wasmPath = null;
 let jitArg = null;
 const conf = [];
 let rootPath = null;
+let statePath = null;
 let service = "terminal";
 let key = null;
 /** @type {{ hub?: string, grid?: string, role?: string, name?: string }} */
@@ -56,6 +66,7 @@ for (let i = 0; i < args.length; i++) {
 	else if (a === "-c" && i + 1 < args.length) conf.push(args[++i]);
 	else if (a === "--conf" && i + 1 < args.length) conf.push(fs.readFileSync(args[++i], "utf8").trimEnd());
 	else if (a === "--root" && i + 1 < args.length) rootPath = args[++i];
+	else if (a === "--state" && i + 1 < args.length) statePath = args[++i];
 	else if (a === "--service" && i + 1 < args.length && /^(cpu|terminal)$/.test(args[i + 1])) service = args[++i];
 	else if (a === "--key" && i + 1 < args.length) key = args[++i];
 	else if (a === "--hub" && i + 1 < args.length) gridOpts.hub = args[++i];
@@ -77,17 +88,37 @@ function readKernel(p) {
 }
 
 if (gridOpts.hub !== undefined) await gridNode();
+if (statePath !== null && rootPath === null) {
+	process.stderr.write("cli: --state needs --root (or --hub ... --role first)\n");
+	process.exit(1);
+}
 
 const jit = jitArg === true;
 wasmPath ??= kernelPath(jit);
 const bytes = readKernel(wasmPath);
 
 let rootfs, nvram;
+/** @type {import("./rootstate.mjs").PersistentTree | null} */
+let persist = null;
+const tty = process.stdin.isTTY;
+/** in raw mode the terminal needs CR LF; the uart sends LF alone */
+const tocrlf = (b) => Buffer.from(Buffer.from(b).toString("latin1").replace(/\r?\n/g, "\r\n"), "latin1");
+/** @param {Uint8Array} b */
+const toConsole = (b) => process.stdout.write(tty ? tocrlf(b) : b);
 /** later lines win: our defaults first */
 const lines = [];
 if (rootPath !== null) {
 	try {
-		rootfs = (await loadRootImage(new Uint8Array(fs.readFileSync(rootPath)))).fs;
+		const img = await loadRootImage(new Uint8Array(fs.readFileSync(rootPath)));
+		rootfs = img.fs;
+		if (statePath !== null) {
+			const { openState } = await import("./rootstate.mjs");
+			const { DirStore } = await import("./statedir.mjs");
+			persist = await openState(img.tree, new DirStore(statePath), {
+				onLine: (l) => toConsole(Buffer.from(`\n${l}\n`)),
+			});
+			flushOnSignals(() => persist?.flush());
+		}
 	} catch (e) {
 		process.stderr.write(`cli: ${rootPath}: ${e.message}\n`);
 		process.exit(1);
@@ -108,9 +139,6 @@ try {
 	process.exit(1);
 }
 
-const tty = process.stdin.isTTY;
-/** in raw mode the terminal needs CR LF; the uart sends LF alone */
-const tocrlf = (b) => Buffer.from(Buffer.from(b).toString("latin1").replace(/\r?\n/g, "\r\n"), "latin1");
 /** @type {import("./kernel.mjs").Kernel} */
 let k;
 /** input that came before the kernel was booted (piped stdin arrives at once) */
@@ -141,7 +169,7 @@ for (;;) {
 			nvram,
 			conf: confText,
 			jit,
-			onConsole: (b) => process.stdout.write(tty ? tocrlf(b) : b),
+			onConsole: toConsole,
 		});
 	} catch (e) {
 		process.stderr.write(`cli: ${e.message}\n`);
@@ -149,6 +177,7 @@ for (;;) {
 	}
 	for (const b of early.splice(0)) k.input(b);
 	r = await k.exited;
+	await persist?.flush();
 	if (r.reason !== "reboot") break;
 	process.stderr.write("\ncli: kernel reboot\n");
 }
@@ -160,6 +189,21 @@ else if (r.reason === "trap") process.stderr.write(`\ncli: kernel trapped: ${r.m
 else if (r.reason === "panic") process.stderr.write(`\ncli: kernel panic: ${r.message}\n`);
 else process.stderr.write(`\ncli: kernel ${r.reason}\n`);
 process.exit(r.code);
+
+/**
+ * SIGINT, SIGTERM, SIGHUP: save what is not saved yet, then go.
+ * @param {() => Promise<void> | undefined} flush
+ */
+function flushOnSignals(flush) {
+	for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+		try {
+			process.on(sig, async () => {
+				await flush();
+				process.exit(1);
+			});
+		} catch { /* not on this platform */ }
+	}
+}
 
 /**
  * --hub: one node of a grid over the hub server's WebSocket switch
@@ -175,7 +219,26 @@ async function gridNode() {
 		process.stderr.write("cli: --hub needs --grid and --key\n");
 		process.exit(1);
 	}
-	const port = openEther({ transport: "ws", url: gridOpts.hub, grid: gridOpts.grid, hello: { name, role, device: { platform: "Node" } } });
+	/** --state: the first node's tree keeps its changes there, and the node its MAC */
+	let store, mac;
+	if (statePath !== null) {
+		if (role !== "first") {
+			process.stderr.write("cli: --state is for the first node (--role first)\n");
+			process.exit(1);
+		}
+		const { DirStore } = await import("./statedir.mjs");
+		const { randomMac, macToString, parseMac } = await import("./ether.mjs");
+		store = new DirStore(statePath);
+		const meta = store.readMeta();
+		if (meta && meta.grid !== gridOpts.grid) {
+			process.stderr.write(`cli: ${statePath} holds the files of another grid (${String(meta.grid).slice(0, 8)}...)\n`);
+			process.exit(1);
+		}
+		mac = parseMac(meta?.mac) ?? randomMac();
+		if (!meta || meta.mac !== macToString(mac) || meta.name !== name)
+			await store.writeMeta({ grid: gridOpts.grid, name, mac: macToString(mac) });
+	}
+	const port = openEther({ transport: "ws", url: gridOpts.hub, grid: gridOpts.grid, mac, hello: { name, role, device: { platform: "Node" } } });
 	const tty = process.stdin.isTTY;
 	const tocrlf = (b) => Buffer.from(Buffer.from(b).toString("latin1").replace(/\r?\n/g, "\r\n"), "latin1");
 	/** @type {any} */
@@ -207,7 +270,7 @@ async function gridNode() {
 		process.stderr.write(`cli: ${kernel.jit === false ? "interpreter" : "JIT"} kernel\n`);
 		node = await runNode({
 			wasm: kernel.wasm, jit: kernel.jit, interpreter: async () => readKernel(kernelPath(false)),
-			role, name, grid: gridOpts.grid, key, port,
+			role, name, grid: gridOpts.grid, key, port, state: store,
 			root: role === "first" ? new Uint8Array(fs.readFileSync(rootPath ?? path.join(ROOT, "build", "root.tar.gz"))) : undefined,
 			device: { platform: "Node" },
 			onConsole: (b) => process.stdout.write(tty ? tocrlf(b) : b),
@@ -218,6 +281,7 @@ async function gridNode() {
 		process.stderr.write(`cli: ${e.message}\n`);
 		process.exit(1);
 	}
+	flushOnSignals(() => node.flush());
 	const r = await node.done;
 	clearInterval(alive);
 	port.close();

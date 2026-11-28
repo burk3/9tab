@@ -136,6 +136,17 @@ export function leases(tree) {
 }
 
 /**
+ * The files `firstNode` writes at every boot (from the join key, the name
+ * and the peers): a persistent tree (host/rootstate.mjs) does not save them.
+ * @param {string} name  the first node's
+ * @returns {(path: string) => boolean}
+ */
+export const hostFiles = (name) => {
+	const s = new Set(['/adm/keys', '/lib/ndb/grid', `/cfg/${name}/cpustart`]);
+	return (p) => s.has(p);
+};
+
+/**
  * The first node's grid files.
  * @param {import('./rootfs.mjs').Tree} tree  the grid's root tree
  * @param {{ name: string, mac: Uint8Array|string, key: string, authdom?: string }} o

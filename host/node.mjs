@@ -15,6 +15,11 @@
  * - a joiner: no root of its own; when the first node leaves the grid its
  *   console says so, and when a first node is back it boots again
  *   (follow.mjs);
+ * - the first node's tree is persistent when a state store is given
+ *   (host/rootstate.mjs: the changes against the image, flushed
+ *   write-behind, and at once when the kernel halts, reboots or is
+ *   stopped, before `done` resolves); the files grid.mjs writes at every
+ *   boot are not saved;
  * - a kernel reboot boots again on the same tree, nvram and port;
  * - user code runs with kwemu's JIT when the kernel has it
  *   (build/9back-jit.wasm); `chooseKernel` picks and loads the one kernel
@@ -30,7 +35,8 @@
 import { boot } from './kernel.mjs';
 import { nodeConf } from './gridconf.mjs';
 import { loadRootImage, machineNvram, checkBootConf } from './rootimage.mjs';
-import { firstNode, names, macHex } from './grid.mjs';
+import { firstNode, names, macHex, hostFiles } from './grid.mjs';
+import { openState } from './rootstate.mjs';
 import { followFirst, GONE, BACK } from './follow.mjs';
 import { watchAddress } from './ipwatch.mjs';
 import { jitUnusable } from './jit.mjs';
@@ -46,6 +52,7 @@ import { jitUnusable } from './jit.mjs';
  * @property {string} [confText] the whole boot configuration (a page's nodeConf), instead
  * @property {any} [port]    the ether port (host/ether.mjs)
  * @property {Uint8Array|ReadableStream<Uint8Array>} [root]  the root image (first node)
+ * @property {import('./rootstate.mjs').StateStore} [state]  where the first node's tree keeps its changes
  * @property {object} [device]  the hello's device object (the address is added to it)
  * @property {boolean} [jit]  run user code with the JIT (default: when `wasm` is a JIT kernel)
  * @property {() => Promise<WebAssembly.Module|Uint8Array|ArrayBuffer>} [interpreter]
@@ -99,12 +106,18 @@ export async function runNode(o) {
 	const onConsole = o.onConsole ?? (() => {});
 	const state = o.onState ?? (() => {});
 	let fs, tree, grid;
+	/** @type {import('./rootstate.mjs').PersistentTree | null} */
+	let persist = null;
 	if (o.role === 'first') {
 		if (!o.root) throw new Error('the first node needs a root image');
 		if (!o.port) throw new Error('the first node needs an ether port');
 		const img = await loadRootImage(o.root);
 		fs = img.fs;
 		tree = img.tree;
+		if (o.state) persist = await openState(tree, o.state, {
+			exclude: hostFiles(o.name),
+			onLine: (l) => onConsole(enc.encode(`\n${l}\n`)),
+		});
 		grid = firstNode(tree, { name: o.name, mac: o.port.mac, key: o.key });
 		grid.update(o.port.peers);
 	}
@@ -168,6 +181,7 @@ export async function runNode(o) {
 			if (stopped) k.stop();
 			state('running');
 			r = await k.exited;
+			await persist?.flush();
 			if (stopped) break;
 			if (r.reason === 'reboot' || (r.reason === 'stopped' && again)) {
 				again = false;
@@ -178,8 +192,12 @@ export async function runNode(o) {
 		}
 		follow?.stop();
 		k = null;
+		await persist?.close();
 		finish(r);
-	})().catch((e) => finish({ reason: 'trap', code: 1, message: String(e?.message ?? e) }));
+	})().catch(async (e) => {
+		await persist?.close().catch(() => {});
+		finish({ reason: 'trap', code: 1, message: String(e?.message ?? e) });
+	});
 	return {
 		/** @param {Uint8Array|string} b */
 		input(b) { k?.input(b); },
@@ -187,8 +205,12 @@ export async function runNode(o) {
 			stopped = true;
 			k?.stop();
 		},
+		/** save the first node's changes now (the page is hidden or closing) */
+		flush() { return persist?.flush() ?? Promise.resolve(); },
 		/** @type {Promise<import('./kernel.mjs').ExitResult>} */
 		done,
+		/** the first node's persistent tree, when it has a state store */
+		state: persist,
 		get kernel() { return k; },
 		/** whether user code runs with the JIT */
 		get jit() { return jit; },

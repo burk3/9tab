@@ -3,7 +3,9 @@
  * The Web Worker that owns one node: it fetches and compiles the kernel,
  * opens the node's ether port, fetches the root image on the first node,
  * runs the node (host/node.mjs: its grid role, nvram, reboots, address) and talks to its page over postMessage. The protocol
- * is in web/README.md ("Worker messages").
+ * is in web/README.md ("Worker messages"). A saved grid's first node keeps
+ * its tree in IndexedDB (web/stateidb.mjs) and its MAC from the grid's
+ * record, so a resumed grid is the same machine to its joiners.
  *
  * Console output is batched: at most one `cons` message is in flight;
  * the page acks it once rendered, and until then output accumulates here
@@ -11,7 +13,8 @@
  * kernel cannot flood the page.
  */
 
-import { openEther, macToString } from '../host/ether.mjs';
+import { openEther, macToString, parseMac } from '../host/ether.mjs';
+import { IdbStore, getGrid } from './stateidb.mjs';
 
 const MAXPENDING = 1 << 20;	/* console bytes kept while the page is busy */
 const MAXMSG = 32 << 10;	/* console bytes per message */
@@ -181,17 +184,26 @@ let device = {};
 
 /**
  * @param {{ role: string, name: string, grid: string, conf: string, transport: 'ws'|'bc',
- *   origin: string, hello: any, jit?: boolean, wasmUrl?: string, jitUrl?: string, rootUrl?: string }} m
+ *   origin: string, hello: any, jit?: boolean, wasmUrl?: string, jitUrl?: string, rootUrl?: string, persist?: boolean }} m
  */
 async function start(m) {
 	const wasmUrl = m.wasmUrl ?? new URL('../build/9back.wasm', import.meta.url).href;
 	const jitUrl = m.jitUrl ?? new URL('../build/9back-jit.wasm', import.meta.url).href;
 	const rootUrl = m.rootUrl ?? new URL('../build/root.tar.gz', import.meta.url).href;
 	device = m.hello?.device ?? {};
+	/* a saved grid's first node: its tree in IndexedDB, its MAC from the grid's record */
+	const persist = m.role === 'first' && m.persist !== false;
+	/** @type {Uint8Array | undefined} */
+	let mac;
+	if (persist) {
+		try {
+			mac = parseMac((await getGrid(m.grid))?.mac ?? '') ?? undefined;
+		} catch { /* no storage: openState says so on the console */ }
+	}
 	try {
 		port = m.transport === 'ws'
-			? openEther({ transport: 'ws', url: m.origin, grid: m.grid, hello: m.hello })
-			: openEther({ hub: m.grid, hello: m.hello });
+			? openEther({ transport: 'ws', url: m.origin, grid: m.grid, mac, hello: m.hello })
+			: openEther({ hub: m.grid, mac, hello: m.hello });
 		port.onpeers = postPeers;
 		port.onstate = () => { postNet(); postPeers(); };
 		postNet();
@@ -215,6 +227,7 @@ async function start(m) {
 			wasm: kernel.wasm, jit: kernel.jit, interpreter: () => loadKernel(wasmUrl),
 			role: /** @type {any} */ (m.role), name: m.name, grid: m.grid, key,
 			confText: m.conf, port: port ?? undefined, root, device,
+			state: persist ? new IdbStore(m.grid) : undefined,
 			onConsole,
 			onState(s) {
 				if (s === 'booting') {
@@ -232,6 +245,11 @@ async function start(m) {
 			},
 		});
 		if (m.role === 'first') note(`root image loaded; the grid's files written (${node.tree ? 'keys, ndb, dhcpd' : ''})`);
+		if (node.state && !node.state.failing) {
+			const s = node.state.stats;
+			note(s.records ? `the grid's files are saved in this browser: ${s.records} saved changes applied (${s.loadms} ms)`
+				: "the grid's files are saved in this browser");
+		}
 		const r = await node.done;
 		drain();
 		if (r.reason === 'panic') setState('panicked', r.message);
@@ -242,6 +260,29 @@ async function start(m) {
 	} catch (e) {
 		setState('failed', String(/** @type {Error} */ (e).message || e));
 	}
+}
+
+/** The first node's whole tree as a .tar.gz, to the page (`export`). */
+async function exportTree() {
+	const tree = node?.tree;
+	if (!tree) throw new Error('this node has no tree of its own');
+	const { tar } = await import('../host/tar.mjs');
+	/** @type {any[]} */
+	const entries = [];
+	/** @param {any} n @param {string} p */
+	const walk = async (n, p) => {
+		for (const c of n.children.values()) {
+			const q = p + c.name;
+			const a = { name: q, mode: c.mode & 0o777, uid: c.uid, gid: c.gid, mtime: c.mtime };
+			if (c.isDir) {
+				entries.push({ ...a, type: 'dir' });
+				await walk(c, q + '/');
+			} else entries.push({ ...a, type: 'file', data: await tree.readFile('/' + q) });
+		}
+	};
+	await walk(tree.root, '');
+	const gz = await new Response(new Blob([tar(entries)]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+	post({ t: 'export', data: new Uint8Array(gz) }, [gz]);
 }
 
 let started = false;
@@ -268,7 +309,15 @@ onmessage = (ev) => {
 	case 'visible':
 		port?.reconnect();
 		break;
+	case 'export':
+		exportTree().catch((e) => post({ t: 'export', error: String(/** @type {Error} */ (e).message || e) }));
+		break;
+	case 'flush':
+		/* the page is hidden: save the first node's changes now */
+		node?.flush();
+		break;
 	case 'close':
+		node?.flush();
 		port?.close();
 		node?.stop();
 		break;

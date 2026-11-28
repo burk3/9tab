@@ -6,11 +6,12 @@ requests outside the page's own origin.
 
 | File | What |
 | --- | --- |
-| `index.html` | The front door. Without a grid in the fragment: what 9back is and "Start a grid", which makes a grid id and join key and turns the tab into the grid's first node. With a grid: the node view. |
+| `index.html` | The front door. Without a grid in the fragment: what 9back is, "Start a grid", which makes a grid id and join key and turns the tab into the grid's first node, and the grids saved in this browser (name, grid id prefix, when last used, saved size) with Resume and Delete (which asks first, and is refused while the grid runs in a tab). With a grid: the node view. |
 | `join.html` | What the QR code opens (`/join` on the hub server). Checks the browser, picks a node name and becomes a node at once. |
 | `app.mjs` | Both pages: front door, node view (console, status line, grid panel, join panel), tab behaviour. |
 | `console.mjs` | The console: a dumb UTF-8 line console with bounded scrollback. |
-| `node-worker.mjs` | The Web Worker that owns one node: kernel, ether port, root image. |
+| `node-worker.mjs` | The Web Worker that owns one node: kernel, ether port, root image, and the first node's saved tree. |
+| `stateidb.mjs` | The grids saved in this browser (IndexedDB `9back`: `grids`, `files`), the first node's state store (`IdbStore`, AGENTS.md "Persistent root"), the first-node lock (Web Locks `9back.first.<grid>`). |
 | `support.mjs` | The browser check, and the page shown instead of a broken node. |
 | `style.css`, `favicon.svg` | Look: rio/acme colours, light and dark. |
 
@@ -19,8 +20,9 @@ join URLs, names, device summary, boot configuration).
 
 ## Fragment parameters
 
-All state is in the fragment, never in the path or query, so none of it
-reaches a server:
+A node's parameters are in the fragment, never in the path or query, so
+none of them reaches a server (a grid started in this browser is also
+saved in its IndexedDB, below):
 
 `#grid=<id>&key=<secret>&role=<first|cpu|term>&name=<sysname>&conf=<text>`
 
@@ -39,18 +41,37 @@ reaches a server:
 
 Changing the fragment of a running node reloads the page.
 
+## Saved grids
+
+A tab that runs a grid's first node saves the grid in this browser
+(`stateidb.mjs`): its id, join key, first node's name and MAC, and the
+first node's files as their difference from the root image (AGENTS.md
+"Persistent root"), written within about a second of each change and at
+once when the page is hidden or closing. Starting a grid asks the
+browser to keep this origin's storage (`navigator.storage.persist()`).
+Reloading the first node's tab, opening its URL again, or Resume on the
+front door boots it again on the same grid id, key, name and MAC: the
+join link and QR code still work, and joiners boot again onto the same
+files and addresses. Only one tab of a browser runs a grid's first node
+(the Web Lock `9back.first.<grid>`); another one says the grid is already
+running. The node view's "files" panel exports the whole tree as a
+`.tar.gz`. When IndexedDB is unavailable or full, the node runs in
+memory and its console says once that the files are not being saved.
+
 ## Worker messages
 
 Page to worker:
 
 | Message | Meaning |
 | --- | --- |
-| `{t:'start', role, name, grid, conf, transport:'ws'\|'bc', origin, jit, hello:{name,role,device}, wasmUrl?, jitUrl?, rootUrl?}` | Run the node once (`host/node.mjs`). `conf` is the full boot configuration text (`nodeConf`, which carries the join key). `jit` (false for `#jit=0`): fetch and run the JIT kernel (`jitUrl`, default `build/9back-jit.wasm`) if this worker can run the JIT, else the interpreter kernel (`wasmUrl`, default `build/9back.wasm`); only the kernel that runs is fetched (`chooseKernel`), and a fallback is one `note`. |
+| `{t:'start', role, name, grid, conf, transport:'ws'\|'bc', origin, jit, persist, hello:{name,role,device}, wasmUrl?, jitUrl?, rootUrl?}` | Run the node once (`host/node.mjs`). `persist` (a first node): keep its tree in IndexedDB and take its MAC from the grid's saved record. `conf` is the full boot configuration text (`nodeConf`, which carries the join key). `jit` (false for `#jit=0`): fetch and run the JIT kernel (`jitUrl`, default `build/9back-jit.wasm`) if this worker can run the JIT, else the interpreter kernel (`wasmUrl`, default `build/9back.wasm`); only the kernel that runs is fetched (`chooseKernel`), and a fallback is one `note`. |
 | `{t:'input', data}` | Console input, a string or `Uint8Array`. |
 | `{t:'ack'}` | The last `cons` message is on screen; the next may come. |
 | `{t:'hello', hello}` | Update what this node tells the grid (`port.setHello`). |
 | `{t:'visible'}` | The page became visible: reconnect the hub socket now. |
-| `{t:'close'}` | The page is going away: close the port (sends `bye`), stop the kernel. On BroadcastChannel the page also posts the `bye` itself. |
+| `{t:'flush'}` | The page was hidden: save the first node's changes now. |
+| `{t:'export'}` | Send the first node's whole tree as a `.tar.gz` (`export` back). |
+| `{t:'close'}` | The page is going away: save the first node's changes, close the port (sends `bye`), stop the kernel. On BroadcastChannel the page also posts the `bye` itself. |
 
 Worker to page:
 
@@ -65,6 +86,7 @@ Worker to page:
 | `{t:'stats', uptime, kernel, ether}` | Every second: uptime in ms, `kernel.stats` counters (no event log), `port.stats`. |
 | `{t:'peers', peers, me}` | The grid: `port.peers`, and this node's MAC. |
 | `{t:'net', state, mac, id}` | Ether port state: `connecting`, `open`, `closed`; `id` is the port's presence id (BroadcastChannel), which the page uses to say `bye` for the worker at `pagehide`. |
+| `{t:'export', data}` or `{t:'export', error}` | The tree as a `.tar.gz` (`Uint8Array`, transferred), or why not. |
 | `{t:'address', ip}` | The node's IPv4 address, learnt from its own frames (`host/ipwatch.mjs`); it is also in the hello's `device.ip`, so the grid view shows it. |
 
 ## Running it
