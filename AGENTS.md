@@ -192,10 +192,16 @@ something it states, change the statement in the same piece of work.
   `auth_proxy ... bad key` three times, then `bootrc: tls boot failed 3
   times; powering off` and halts. A joiner's host follows the first
   node and its own link (`host/follow.mjs`). When the first node leaves
-  the grid while the joiner is connected, its console says so (`the
-  first node has left the grid ...`); its programs block on the lost
-  root, and when a first node is back the joiner boots again (`the first
-  node is back: booting again`). When the joiner's own link goes (its
+  the grid while the joiner is connected (it may only be unreachable:
+  its own link dropped, its tab was frozen), the joiner's console says
+  so (`the first node has left the grid: programs that use the root will
+  wait ...`), and its programs that use the root wait. When a first
+  node is back with the `boot` the joiner knew, it is the same kernel
+  with its connections: `the first node is back: carrying on`, and the
+  joiner carries on (a root connection that died meanwhile is found by
+  its reset, below). A first node back with another `boot`, or none
+  yet, is a new one (a resumed first node is a new kernel): `the first
+  node is back: booting again`, and the joiner boots again. When the joiner's own link goes (its
   WebSocket drops; its BroadcastChannel presence finds its worker was
   frozen) its console says `this node has lost its connection to the
   grid: reconnecting`, and `this node is connected to the grid again`

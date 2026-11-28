@@ -6,7 +6,9 @@
 // its connection and is connected again, says nothing about the first
 // node, does not reboot, and its root still works. The first node's
 // kernel booted again while the terminal was away, or while it was
-// connected: the terminal says so and boots again onto the root. The
+// connected: the terminal says so and boots again onto the root. Only the
+// first node's link cut (it is behind a proxy too): the terminal says it
+// left, then that it is back, and carries on with its root. The
 // first node really leaving and coming back: as before (gone, then back
 // and booting again). GRIDLINK_CUTS=20,120,600 measures outages of those
 // many seconds instead of the default 20 (past the first node's TCP
@@ -21,7 +23,7 @@ import assert from "node:assert/strict";
 import { missing, ROOT } from "./helpers/console.mjs";
 import { ProcNode, cutProxy } from "./helpers/procnode.mjs";
 import { createHub } from "../server/hub.mjs";
-import { GONE, BACK, LOST, LINKED, NEWFIRST, RESET } from "../host/follow.mjs";
+import { GONE, BACK, RETURNED, LOST, LINKED, NEWFIRST, RESET } from "../host/follow.mjs";
 
 const skip = missing(process.env.GRID_JIT !== "0");
 const G = "gridlinktest0000000000A";
@@ -32,14 +34,15 @@ const line = (s) => s.trim();
 const LOCAL = /^ipnet=grid ip=10.9.0.0 ipmask=255.255.255.0$/m;
 
 describe("a joiner's own link to the grid", { skip: skip ?? false, timeout: 60 * 60 * 1000 }, () => {
-	let hub, url, proxy, first, term;
+	let hub, url, proxy, fproxy, first, term;
 	const nodes = [];
 	before(async () => {
 		hub = createHub({ root: ROOT });
 		const { port } = await hub.listen(0, "127.0.0.1");
 		url = `http://127.0.0.1:${port}`;
 		proxy = await cutProxy(port);
-		first = new ProcNode({ url, grid: G, key: KEY, role: "first", name: "fs" });
+		fproxy = await cutProxy(port);
+		first = new ProcNode({ url: fproxy.url, grid: G, key: KEY, role: "first", name: "fs" });
 		nodes.push(first);
 		await first.start();
 		term = new ProcNode({ url: proxy.url, grid: G, key: KEY, role: "term", name: "term-a" });
@@ -50,6 +53,7 @@ describe("a joiner's own link to the grid", { skip: skip ?? false, timeout: 60 *
 	after(async () => {
 		for (const n of nodes) n.stop();
 		await proxy?.close();
+		await fproxy?.close();
 		await hub?.close?.();
 	});
 
@@ -146,6 +150,21 @@ describe("a joiner's own link to the grid", { skip: skip ?? false, timeout: 60 *
 		assert.equal(await term.run("rcpu -h fs -c 'cat /dev/sysname'"), "fs");
 	});
 
+	test("only the first node's link is cut, for longer than the hub's timeout: the terminal waits, then carries on", async (t) => {
+		t.after(() => fproxy.restore());
+		const m = mark();
+		fproxy.cut();
+		await term.until((t) => t.includes(line(GONE)), m.text, 30000);
+		await sleep(25000);
+		fproxy.restore();
+		await term.until((t) => t.includes(line(RETURNED)), m.text, 90000);
+		assert.match(await term.run("cat /lib/ndb/local", 180000), LOCAL);
+		assert.equal(await term.run("rcpu -h fs -c 'cat /dev/sysname'", 180000), "fs");
+		const d = since(m);
+		assert.ok(!d.text.includes(line(BACK)) && !d.text.includes(line(RESET)) && !d.text.includes(line(LOST)), d.text);
+		assert.doesNotMatch(d.err, /kernel reboot|booting again/);
+	});
+
 	test("the first node's kernel boots again while the terminal is away: the terminal boots again onto the root", async (t) => {
 		t.after(() => proxy.restore());
 		const m = mark();
@@ -184,7 +203,7 @@ describe("a joiner's own link to the grid", { skip: skip ?? false, timeout: 60 *
 		first.stop();
 		await first.k.exited;
 		await term.until((t) => t.includes(line(GONE)), m.text, 30000);
-		first = new ProcNode({ url, grid: G, key: KEY, role: "first", name: "fs" });
+		first = new ProcNode({ url: fproxy.url, grid: G, key: KEY, role: "first", name: "fs" });
 		nodes.push(first);
 		await first.start();
 		await term.until((t) => t.includes(line(BACK)), m.text, 60000);
