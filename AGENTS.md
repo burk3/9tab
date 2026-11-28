@@ -569,7 +569,13 @@ every new kernel-stack high-water mark). Without a root and
 
 The overlay `root/` holds files 9back adds to or replaces in the root
 image (and the bootfs takes binaries from): a patched kbdfs
-(`sys/src/cmd/_aux/kbdfs`, built by `tools/mkarm64.mjs`), glenda's
+(`sys/src/cmd/_aux/kbdfs`, built by `tools/mkarm64.mjs`),
+`/arm64/bin/mandel` (`sys/src/cmd/mandel`, built by `tools/mkarm64.mjs`:
+the grid's Mandelbrot farm, run in a terminal's rio window; it feeds
+tiles to a local `mandel -w` and, over `rcpu -h <node> -c 'mandel -w'`,
+to every cpu server in `/lib/ndb/grid` except `role=term` entries,
+re-read every 1.5 s; a worker that dies or stalls is dropped and its
+tiles go back on the queue; protocol in the source), glenda's
 profile (rio when there is a screen, `#i` and `#m`; else it stays on the
 console) and riostart (its windows made through wctl one after the other,
 so the shell's window has the focus), a quiet screenrc,
