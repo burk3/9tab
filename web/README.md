@@ -45,7 +45,7 @@ Page to worker:
 
 | Message | Meaning |
 | --- | --- |
-| `{t:'start', role, name, grid, conf, transport:'ws'\|'bc', origin, hello:{name,role,device}, wasmUrl?, rootUrl?}` | Run the node once (`host/node.mjs`). `conf` is the full boot configuration text (`nodeConf`, which carries the join key). |
+| `{t:'start', role, name, grid, conf, transport:'ws'\|'bc', origin, jit, hello:{name,role,device}, wasmUrl?, jitUrl?, rootUrl?}` | Run the node once (`host/node.mjs`). `conf` is the full boot configuration text (`nodeConf`, which carries the join key). `jit` (false for `#jit=0`): fetch and run the JIT kernel (`jitUrl`, default `build/9back-jit.wasm`) if this worker can run the JIT, else the interpreter kernel (`wasmUrl`, default `build/9back.wasm`); only the kernel that runs is fetched (`chooseKernel`), and a fallback is one `note`. |
 | `{t:'input', data}` | Console input, a string or `Uint8Array`. |
 | `{t:'ack'}` | The last `cons` message is on screen; the next may come. |
 | `{t:'hello', hello}` | Update what this node tells the grid (`port.setHello`). |
@@ -59,6 +59,7 @@ Worker to page:
 | `{t:'ready'}` | The worker module loaded. |
 | `{t:'state', state, message?}` | `loading`, `booting`, `running`, `halted`, `stopped`, `panicked`, `trapped` (the instance crashed) or `failed` (could not start). |
 | `{t:'progress', what:'kernel', got, total}` | Kernel download progress. |
+| `{t:'kernel', jit}` | Which kernel runs: `jit` true for the JIT kernel. |
 | `{t:'cons', data, dropped}` | Console bytes (`Uint8Array`, transferred), at most 32 KiB; at most one in flight until acked. `dropped`: bytes lost before these because the page fell more than 1 MiB behind. |
 | `{t:'note', text}` | A message from the host (not the kernel), shown set apart. |
 | `{t:'stats', uptime, kernel, ether}` | Every second: uptime in ms, `kernel.stats` counters (no event log), `port.stats`. |

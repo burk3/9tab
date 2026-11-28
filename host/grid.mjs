@@ -8,12 +8,20 @@
  * - `/adm/keys`: the auth server's key database, from the join key
  *   (host/authkeys.mjs gridSecrets: user glenda, authdom 9back), read by
  *   `auth/keyfs` with the machine key from the first node's nvram;
- * - `/lib/ndb/grid`: one `sys=` entry per node, by MAC, with a fixed
- *   address: 10.9.0.1 for the first node, 10.9.0.10 up for the others in
- *   the order they appear; cpurc configures the first node from its entry
- *   (`ip/ipconfig -N`), dhcpd hands the others theirs, and ndb/cs on every
- *   node resolves the names (the file is in the shared root);
- * - `/cfg/<first node>/cpustart`: start ip/dhcpd.
+ * - `/cfg/<first node>/cpustart`: start ip/dhcpd with the grid's pool;
+ * - `/lib/ndb/grid`: one `sys=` entry per node. The first node's is static
+ *   (`ether=` and 10.9.0.1; cpurc configures it with `ip/ipconfig -N`).
+ *   Every other node's address is the one dhcpd handed it, read from
+ *   dhcpd's own lease records (`/lib/ndb/dhcp/<ip>`: the lease's end, then
+ *   the client id, `id01<mac>` from 9front's ipconfig), so a joiner needs
+ *   no hello before its DHCP and dhcpd stays the only allocator: the
+ *   entries carry no `ether=`, which would make them static bindings that
+ *   dhcpd does not reconcile with its pool. A node is listed while it is
+ *   in the peers list (a kernel reboot keeps its port, MAC and, from
+ *   dhcpd's binding by client id, its address); one that leaves is
+ *   dropped. Names: `names()` below. ndb/cs on every node sees a new file
+ *   by itself (libndb re-opens a database file whose qid changed before
+ *   each search), so nothing writes `refresh` to /net/cs.
  *
  * No Node-only APIs (the browser's node worker uses it too).
  *
@@ -25,10 +33,13 @@ import { AUTHDOM } from './rootimage.mjs';
 
 export const NET = '10.9.0';
 export const FIRST = `${NET}.1`;
-/** addresses for joining nodes: static ones from /lib/ndb/grid, then dhcpd's pool */
-export const STATIC0 = 10, POOL0 = 100, POOLN = 100;
+/** dhcpd's pool for joining nodes */
+export const POOL0 = 100, POOLN = 100;
+/** dhcpd's lease records (dhcpd(8)), one file per pool address */
+export const BINDDIR = '/lib/ndb/dhcp';
 
 const utf8 = new TextEncoder();
+const text = new TextDecoder();
 
 /** @param {Uint8Array|string} mac */
 export function macHex(mac) {
@@ -36,8 +47,93 @@ export function macHex(mac) {
 	return Array.from(mac, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** A Plan 9 sysname that ndb and cs accept. @param {string} s */
-const okName = (s) => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,26}$/.test(s);
+/** A Plan 9 sysname that ndb and cs accept. @param {any} s */
+export const okName = (s) => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,26}$/.test(s);
+
+/** @param {string} ip */
+const ipNum = (ip) => ip.split('.').reduce((a, x) => a * 256 + Number(x), 0);
+/** an address dhcpd can give a joiner: on the grid's net, not the first node's */
+const okIp = (ip) => typeof ip === 'string' && ip.startsWith(NET + '.') && /^\d+$/.test(ip.slice(NET.length + 1))
+	&& Number(ip.slice(NET.length + 1)) > 1 && Number(ip.slice(NET.length + 1)) < 255;
+
+/**
+ * Who is called what in the grid's ndb. `peers` in the order of the peers
+ * list (by `since`: who came first). The first node always has its own
+ * name. Any other node with a valid name has it unless a node before it in
+ * the list (or the first node) has it already; then it is listed as its
+ * alias, `<name>-<last 4 hex digits of its MAC>` (6, then 12 if that is
+ * taken too). A node without a valid name is not listed. Both the first
+ * node's host (which writes the file) and a joiner's host (which tells its
+ * console) compute this from the same list.
+ * @param {Array<{ mac?: string, name?: string }>} peers
+ * @param {{ mac: Uint8Array|string, name: string }} first
+ * @returns {Map<string, string>}  mac hex -> name
+ */
+export function names(peers, first) {
+	const fm = macHex(first.mac);
+	/** @type {Map<string, string>} */
+	const out = new Map([[fm, first.name]]);
+	const used = new Set([first.name]);
+	const later = [];
+	for (const p of peers) {
+		const mac = macHex(p.mac ?? '');
+		if (!/^[0-9a-f]{12}$/.test(mac) || out.has(mac) || !okName(p.name)) continue;
+		const n = /** @type {string} */ (p.name);
+		if (used.has(n)) later.push([mac, n]);
+		else {
+			out.set(mac, n);
+			used.add(n);
+		}
+	}
+	/* aliases after every node that has its own name, so none takes one */
+	for (const [mac, n] of later) {
+		if (out.has(mac)) continue;
+		for (const k of [4, 6, 12]) {
+			const a = `${n.slice(0, 26 - k)}-${mac.slice(12 - k)}`;
+			if (!used.has(a)) {
+				out.set(mac, a);
+				used.add(a);
+				break;
+			}
+		}
+	}
+	return out;
+}
+
+/**
+ * dhcpd's lease records in a tree: mac hex -> { ip, lease }, the latest
+ * lease of each client (a client has one binding as dhcpd keeps them; if
+ * there are more, the one with the latest end). Records that are not an
+ * ethernet client's (a declined address, a non-ether id) are skipped.
+ * @param {import('./rootfs.mjs').Tree} tree
+ */
+export function leases(tree) {
+	/** @type {Map<string, { ip: string, lease: number }>} */
+	const out = new Map();
+	let files;
+	try {
+		files = tree.list(BINDDIR);
+	} catch {
+		return out;
+	}
+	for (const ip of files) {
+		if (!okIp(ip)) continue;
+		let b;
+		try {
+			b = tree.readFile(`${BINDDIR}/${ip}`);
+		} catch {
+			continue;
+		}
+		if (!(b instanceof Uint8Array)) continue;
+		const [t, id] = text.decode(b).split('\n');
+		const m = /^(?:id01|hwa01_)([0-9a-f]{12})$/.exec(id ?? '');
+		const lease = Number(t);
+		if (!m || !Number.isFinite(lease)) continue;
+		const old = out.get(m[1]);
+		if (!old || lease > old.lease) out.set(m[1], { ip, lease });
+	}
+	return out;
+}
 
 /**
  * The first node's grid files.
@@ -48,50 +144,82 @@ export function firstNode(tree, o) {
 	if (!okName(o.name)) throw new TypeError('firstNode: bad sysname');
 	const authdom = o.authdom ?? AUTHDOM;
 	const g = gridSecrets(o.key, { authdom });
+	const fmac = macHex(o.mac);
 	tree.writeFile('/adm/keys', g.keysFile(), { mode: 0o600, uid: 'glenda', gid: 'glenda' });
 	tree.mkdir(`/cfg/${o.name}`, { mode: 0o775, uid: 'sys', gid: 'sys' });
 	tree.writeFile(`/cfg/${o.name}/cpustart`, utf8.encode(
 		'#!/bin/rc\n' +
-		'# 9back (written by the host): the grid\'s DHCP server; addresses come\n' +
-		'# from /lib/ndb/grid by MAC, else from the pool\n' +
+		'# 9back (written by the host): the grid\'s DHCP server; joining nodes\n' +
+		'# get addresses from the pool (the host names them in /lib/ndb/grid)\n' +
 		`ip/dhcpd ${NET}.${POOL0} ${POOLN}\n` +
 		'# the root on 9fs (tcp564) for nodes booting with nobootprompt=tcp:\n' +
 		'# no authentication, no encryption, served as none; only when the\n' +
 		'# boot configuration says fstcp=1 (debugging)\n' +
 		"if(~ $fstcp 1)\n\taux/listen1 'tcp!*!564' /bin/auth/none /bin/exportfs -r /root &\n"), { mode: 0o775, uid: 'sys', gid: 'sys' });
-	/** mac hex -> { name, ip } */
-	const nodes = new Map([[macHex(o.mac), { name: o.name, ip: FIRST }]]);
-	let next = STATIC0;
+	/** @type {Array<{ mac?: string, name?: string, device?: any }>} */
+	let peers = [];
+	/** mac hex -> { name, ip } as last written */
+	let listed = new Map();
 	let last = '';
 	const write = () => {
-		let s = '# 9back: written by the first node\'s host, one entry per node (by MAC)\n';
-		for (const [mac, n] of nodes) s += `sys=${n.name} dom=${n.name}.${authdom} ether=${mac} ip=${n.ip}\n`;
+		const named = names(peers, { mac: fmac, name: o.name });
+		const leased = leases(tree);
+		/** ip -> mac: dhcpd's records first, then what nodes say of themselves (device.ip) for addresses no record has */
+		const owner = new Map();
+		const addr = new Map();
+		for (const [mac, l] of leased) {
+			if (!named.has(mac) || mac === fmac || owner.has(l.ip)) continue;
+			owner.set(l.ip, mac);
+			addr.set(mac, l.ip);
+		}
+		for (const p of peers) {
+			const mac = macHex(p.mac ?? '');
+			const ip = p.device?.ip;
+			if (!named.has(mac) || mac === fmac || addr.has(mac) || !okIp(ip) || owner.has(ip)) continue;
+			/* a record says another client has it, or the node is wrong: skip */
+			if ([...leased.values()].some((l) => l.ip === ip)) continue;
+			owner.set(ip, mac);
+			addr.set(mac, ip);
+		}
+		const next = new Map([[fmac, { name: o.name, ip: FIRST }]]);
+		for (const [mac, ip] of [...addr].sort((a, b) => ipNum(a[1]) - ipNum(b[1])))
+			next.set(mac, { name: /** @type {string} */ (named.get(mac)), ip });
+		let s = '# 9back: written by the first node\'s host, one entry per node in the grid;\n' +
+			'# the first node\'s is static, the others have the address dhcpd gave them\n';
+		for (const [mac, n] of next)
+			s += mac === fmac
+				? `sys=${n.name} dom=${n.name}.${authdom} ether=${mac} ip=${n.ip}\n`
+				: `sys=${n.name} dom=${n.name}.${authdom} ip=${n.ip}\n`;
+		listed = next;
 		if (s === last) return false;
 		last = s;
 		tree.writeFile('/lib/ndb/grid', utf8.encode(s), { mode: 0o664, uid: 'sys', gid: 'sys' });
 		return true;
 	};
+	/* dhcpd's records change as it hands out addresses: follow them */
+	let pending = false;
+	const prev = tree.onChange;
+	tree.onChange = (ev) => {
+		prev?.(ev);
+		if (pending || !ev.path.startsWith(BINDDIR + '/')) return;
+		pending = true;
+		queueMicrotask(() => {
+			pending = false;
+			write();
+		});
+	};
 	write();
 	return {
 		/**
-		 * Add the nodes of a peers list (port.peers: { mac, name }); a node
-		 * keeps its address for as long as the tab lives. Returns whether
-		 * the file changed.
-		 * @param {Array<{ mac: string, name?: string }>} peers
+		 * The grid view changed (port.peers: { mac, name, device }). Returns
+		 * whether the file changed.
+		 * @param {Array<{ mac?: string, name?: string, device?: any }>} list
 		 */
-		update(peers) {
-			const used = new Set([...nodes.values()].map((n) => n.name));
-			for (const p of peers) {
-				const mac = macHex(p.mac ?? '');
-				if (!/^[0-9a-f]{12}$/.test(mac) || nodes.has(mac)) continue;
-				if (!okName(p.name) || used.has(p.name)) continue;
-				if (next >= POOL0) break;
-				nodes.set(mac, { name: /** @type {string} */ (p.name), ip: `${NET}.${next++}` });
-				used.add(/** @type {string} */ (p.name));
-			}
+		update(list) {
+			peers = Array.isArray(list) ? list : [];
 			return write();
 		},
-		/** name -> address of every node known */
-		get nodes() { return new Map([...nodes.values()].map((n) => [n.name, n.ip])); },
+		/** name -> address of every node listed */
+		get nodes() { return new Map([...listed.values()].map((n) => [n.name, n.ip])); },
 	};
 }

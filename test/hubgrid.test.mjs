@@ -20,7 +20,7 @@ class ProcNode extends Node {
 	/** @param {string} url @param {'first'|'cpu'|'term'} role @param {string} name */
 	constructor(url, role, name) {
 		super({ service: role === "term" ? "terminal" : "cpu" });
-		this.args = [path.join(ROOT, "host", "cli.mjs"), "--hub", url, "--grid", G, "--key", KEY, "--role", role, "--name", name, "--jit"];
+		this.args = [path.join(ROOT, "host", "cli.mjs"), "--hub", url, "--grid", G, "--key", KEY, "--role", role, "--name", name, ...(process.env.GRID_JIT === "0" ? ["--no-jit"] : [])];
 		this.err = "";
 	}
 

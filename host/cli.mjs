@@ -4,7 +4,7 @@
 //
 //	node host/cli.mjs [--jit] [-w kernel.wasm] [-c key=value]... [--conf file]
 //		[--root image.tar[.gz]] [--service cpu|terminal] [--key secret]
-//	node host/cli.mjs --hub http://host:port --grid id --key joinkey --role first|cpu|term [--name sysname] [--root image]
+//	node host/cli.mjs --hub http://host:port --grid id --key joinkey --role first|cpu|term [--name sysname] [--root image] [--no-jit]
 //
 // --root serves the image's tree over 9P behind #Z (host/rootimage.mjs)
 // and boots the stock way onto it: nobootprompt=host, user=glenda,
@@ -16,7 +16,10 @@
 // over the hub server: the first node (with --root, default
 // build/root.tar.gz) serves the grid; cpu and term nodes boot from it.
 //
-// --jit runs user code with kwemu's JIT (build/9back-jit.wasm).
+// --jit runs user code with kwemu's JIT (build/9back-jit.wasm). A --hub
+// node does by default (host/node.mjs chooseKernel: the interpreter kernel
+// when the JIT cannot run here, with a line on stderr); --no-jit turns it
+// off.
 // Ctrl-] quits.  When the kernel reboots (reboot, fshalt -r) the CLI
 // boots it again with the same tree and nvram; the exit status is the
 // kernel's (0 halt, 1 panic, trap or quit).
@@ -31,12 +34,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const QUIT = 0x1d; // Ctrl-]
 
 function usage() {
-	process.stderr.write("usage: node host/cli.mjs [--jit] [-w kernel.wasm] [-c key=value]... [--conf file] [--root image.tar[.gz]] [--service cpu|terminal] [--key secret]\n       node host/cli.mjs --hub url --grid id --key joinkey --role first|cpu|term [--name sysname] [--root image]\n");
+	process.stderr.write("usage: node host/cli.mjs [--jit] [-w kernel.wasm] [-c key=value]... [--conf file] [--root image.tar[.gz]] [--service cpu|terminal] [--key secret]\n       node host/cli.mjs --hub url --grid id --key joinkey --role first|cpu|term [--name sysname] [--root image] [--no-jit]\n");
 	process.exit(1);
 }
 
 let wasmPath = null;
-let jit = false;
+/** --jit / --no-jit, when given */
+let jitArg = null;
 const conf = [];
 let rootPath = null;
 let service = "terminal";
@@ -46,7 +50,8 @@ const gridOpts = {};
 const args = process.argv.slice(2);
 for (let i = 0; i < args.length; i++) {
 	const a = args[i];
-	if (a === "--jit") jit = true;
+	if (a === "--jit") jitArg = true;
+	else if (a === "--no-jit") jitArg = false;
 	else if (a === "-w" && i + 1 < args.length) wasmPath = args[++i];
 	else if (a === "-c" && i + 1 < args.length) conf.push(args[++i]);
 	else if (a === "--conf" && i + 1 < args.length) conf.push(fs.readFileSync(args[++i], "utf8").trimEnd());
@@ -59,17 +64,23 @@ for (let i = 0; i < args.length; i++) {
 	else if (a === "--name" && i + 1 < args.length) gridOpts.name = args[++i];
 	else usage();
 }
-wasmPath ??= path.join(ROOT, "build", jit ? "9back-jit.wasm" : "9back.wasm");
-
-let bytes;
-try {
-	bytes = fs.readFileSync(wasmPath);
-} catch (e) {
-	process.stderr.write(`cli: ${wasmPath}: ${e.message} (run node tools/build.mjs)\n`);
-	process.exit(1);
+/** @param {boolean} jit */
+const kernelPath = (jit) => path.join(ROOT, "build", jit ? "9back-jit.wasm" : "9back.wasm");
+/** @param {string} p */
+function readKernel(p) {
+	try {
+		return fs.readFileSync(p);
+	} catch (e) {
+		process.stderr.write(`cli: ${p}: ${e.message} (run node tools/build.mjs)\n`);
+		process.exit(1);
+	}
 }
 
 if (gridOpts.hub !== undefined) await gridNode();
+
+const jit = jitArg === true;
+wasmPath ??= kernelPath(jit);
+const bytes = readKernel(wasmPath);
 
 let rootfs, nvram;
 /** later lines win: our defaults first */
@@ -186,8 +197,17 @@ async function gridNode() {
 		if (node?.kernel) for (const b of early.splice(0)) node.input(b);
 	}, 200);
 	try {
+		const { chooseKernel } = await import("./node.mjs");
+		const kernel = wasmPath !== null ? { wasm: readKernel(wasmPath), jit: jitArg ?? undefined }
+			: await chooseKernel({
+				jit: jitArg !== false,
+				load: async (j) => readKernel(kernelPath(j)),
+				log: (l) => process.stderr.write(`cli: ${l}\n`),
+			});
+		process.stderr.write(`cli: ${kernel.jit === false ? "interpreter" : "JIT"} kernel\n`);
 		node = await runNode({
-			wasm: bytes, role, name, grid: gridOpts.grid, key, port, jit,
+			wasm: kernel.wasm, jit: kernel.jit, interpreter: async () => readKernel(kernelPath(false)),
+			role, name, grid: gridOpts.grid, key, port,
 			root: role === "first" ? new Uint8Array(fs.readFileSync(rootPath ?? path.join(ROOT, "build", "root.tar.gz"))) : undefined,
 			device: { platform: "Node" },
 			onConsole: (b) => process.stdout.write(tty ? tocrlf(b) : b),

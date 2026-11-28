@@ -8,12 +8,19 @@
  *   gridSecrets), the ether port, its address learnt from its frames and
  *   published in its hello (ipwatch);
  * - the first node: the root image behind #Z, with the grid's files
- *   (grid.mjs: /adm/keys, /lib/ndb/grid kept current from the peers,
- *   /cfg/<name>/cpustart);
+ *   (grid.mjs: /adm/keys, /lib/ndb/grid kept current from the peers and
+ *   dhcpd's lease records, /cfg/<name>/cpustart);
+ * - a joiner whose hello name another node has already: its console says
+ *   what the grid's ndb calls it instead (grid.mjs names);
  * - a joiner: no root of its own; when the first node leaves the grid its
  *   console says so, and when a first node is back it boots again
  *   (follow.mjs);
- * - a kernel reboot boots again on the same tree, nvram and port.
+ * - a kernel reboot boots again on the same tree, nvram and port;
+ * - user code runs with kwemu's JIT when the kernel has it
+ *   (build/9back-jit.wasm); `chooseKernel` picks and loads the one kernel
+ *   a node runs (the JIT one unless it is turned off or this environment
+ *   cannot run the JIT), and a JIT kernel that fails to boot is replaced by
+ *   the interpreter kernel, with one console line saying why.
  *
  * No Node-only APIs.
  *
@@ -23,9 +30,10 @@
 import { boot } from './kernel.mjs';
 import { nodeConf } from './gridconf.mjs';
 import { loadRootImage, machineNvram, checkBootConf } from './rootimage.mjs';
-import { firstNode } from './grid.mjs';
+import { firstNode, names, macHex } from './grid.mjs';
 import { followFirst, GONE, BACK } from './follow.mjs';
 import { watchAddress } from './ipwatch.mjs';
+import { jitUnusable } from './jit.mjs';
 
 /**
  * @typedef {object} NodeOptions
@@ -39,13 +47,47 @@ import { watchAddress } from './ipwatch.mjs';
  * @property {any} [port]    the ether port (host/ether.mjs)
  * @property {Uint8Array|ReadableStream<Uint8Array>} [root]  the root image (first node)
  * @property {object} [device]  the hello's device object (the address is added to it)
- * @property {boolean} [jit]
+ * @property {boolean} [jit]  run user code with the JIT (default: when `wasm` is a JIT kernel)
+ * @property {() => Promise<WebAssembly.Module|Uint8Array|ArrayBuffer>} [interpreter]
+ *   the interpreter kernel, loaded only if the JIT kernel fails to boot
  * @property {(b: Uint8Array) => void} [onConsole]
  * @property {(state: string, message?: string) => void} [onState]  booting, running, rebooting, then the end (halted, stopped, panicked, trapped)
  * @property {(ip: string) => void} [onAddress]
  */
 
 const enc = new TextEncoder();
+
+/** @param {WebAssembly.Module} m  whether the kernel links kwemu's JIT (imports module "unkernel") */
+export const isJitKernel = (m) => WebAssembly.Module.imports(m).some((i) => i.module === 'unkernel');
+
+/** @param {WebAssembly.Module|Uint8Array|ArrayBuffer} w */
+const compiled = async (w) => (w instanceof WebAssembly.Module ? w : WebAssembly.compile(w));
+
+/**
+ * Pick and load the kernel a node runs: the JIT kernel unless `jit` is
+ * false or this environment cannot run the JIT (jit.mjs jitUnusable), else
+ * the interpreter kernel; a JIT kernel that does not load or compile is
+ * replaced by the interpreter kernel. Only the kernel that runs is loaded
+ * (both only after a failure). `log` gets one line for each fallback.
+ * @param {{ jit?: boolean, load: (jit: boolean) => Promise<WebAssembly.Module|Uint8Array|ArrayBuffer>, log?: (line: string) => void }} o
+ * @returns {Promise<{ wasm: WebAssembly.Module, jit: boolean }>}
+ */
+export async function chooseKernel(o) {
+	if (o.jit !== false) {
+		const why = jitUnusable();
+		if (why) o.log?.(`9back: the JIT cannot run here (${why}); running the interpreter kernel`);
+		else {
+			try {
+				const wasm = await compiled(await o.load(true));
+				if (!isJitKernel(wasm)) throw new Error('it is not linked with the JIT');
+				return { wasm, jit: true };
+			} catch (e) {
+				o.log?.(`9back: the JIT kernel did not load (${/** @type {Error} */ (e)?.message ?? e}); running the interpreter kernel`);
+			}
+		}
+	}
+	return { wasm: await compiled(await o.load(false)), jit: false };
+}
 
 /**
  * Run a node until it halts, panics or is stopped.
@@ -67,12 +109,26 @@ export async function runNode(o) {
 		grid.update(o.port.peers);
 	}
 	checkBootConf(conf, nvram);
+	/** what the grid's ndb calls this joiner, when not its own name (grid.mjs names) */
+	let calledAs = o.name;
+	const nameNote = (l) => {
+		const f = l.find((p) => p.role === 'first');
+		if (o.role === 'first' || !f) return;
+		const n = names(l, f).get(macHex(o.port.mac));
+		if (!n || n === calledAs) return;
+		onConsole(enc.encode(n === o.name
+			? `\n9back: the grid's ndb calls this node ${n} again\n`
+			: `\n9back: another node of the grid has the name ${o.name}; the grid's ndb calls this node ${n}\n`));
+		calledAs = n;
+	};
 	if (o.port) {
 		const prev = o.port.onpeers;
 		o.port.onpeers = (l) => {
 			prev?.(l);
 			grid?.update(l);
+			nameNote(l);
 		};
+		nameNote(o.port.peers ?? []);
 		watchAddress(o.port, (ip) => {
 			o.port.setHello?.({ device: { ...(o.device ?? {}), ip } });
 			o.onAddress?.(ip);
@@ -94,11 +150,21 @@ export async function runNode(o) {
 	/** @type {(r: any) => void} */
 	let finish = () => {};
 	const done = new Promise((r) => (finish = r));
+	let wasm = await compiled(o.wasm);
+	let jit = o.jit ?? isJitKernel(wasm);
 	(async () => {
 		let r;
 		for (;;) {
 			state('booting');
-			k = await boot({ wasm: o.wasm, conf, fs, nvram, ether: o.port, jit: o.jit, onConsole, onPanic: () => {} });
+			try {
+				k = await boot({ wasm, conf, fs, nvram, ether: o.port, jit, onConsole, onPanic: () => {} });
+			} catch (e) {
+				if (!jit || !o.interpreter) throw e;
+				onConsole(enc.encode(`9back: the JIT kernel did not start (${/** @type {Error} */ (e)?.message ?? e}); running the interpreter kernel\n`));
+				wasm = await compiled(await o.interpreter());
+				jit = false;
+				k = await boot({ wasm, conf, fs, nvram, ether: o.port, jit, onConsole, onPanic: () => {} });
+			}
 			if (stopped) k.stop();
 			state('running');
 			r = await k.exited;
@@ -124,6 +190,8 @@ export async function runNode(o) {
 		/** @type {Promise<import('./kernel.mjs').ExitResult>} */
 		done,
 		get kernel() { return k; },
+		/** whether user code runs with the JIT */
+		get jit() { return jit; },
 		tree,
 		fs,
 		conf,

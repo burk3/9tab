@@ -12,7 +12,9 @@ import { gunzipSync } from "node:zlib";
 import { Node, missing, IMAGE, PROMPT } from "./helpers/console.mjs";
 import { untar } from "../host/tar.mjs";
 
-const skip = missing();
+/* ROOT_JIT=1: the same tests on the JIT kernel (build/9back-jit.wasm) */
+const JIT = process.env.ROOT_JIT === "1";
+const skip = missing(JIT);
 if (skip) console.log(`# skipped: ${skip}`);
 
 /** names directly in /arm64/bin of the image (what ls /bin shows from there) */
@@ -23,8 +25,8 @@ function imageBinCount() {
 	return n;
 }
 
-for (const service of /** @type {const} */ (["terminal", "cpu"])) describe(service, { skip: !!skip }, () => {
-	const n = new Node({ service });
+for (const service of /** @type {const} */ (["terminal", "cpu"])) describe(`${service}${JIT ? " (JIT)" : ""}`, { skip: !!skip }, () => {
+	const n = new Node({ service, jit: JIT });
 	before(async () => {
 		await n.start();
 		console.log(`# ${service}: boot() to the glenda prompt: ${n.bootms.toFixed(0)} ms (image load ${n.loadms.toFixed(0)} ms); ` +
@@ -163,7 +165,7 @@ for (const service of /** @type {const} */ (["terminal", "cpu"])) describe(servi
 
 describe("halt and reboot", { skip: !!skip }, () => {
 	test("fshalt halts: exited resolves with reason halt", async () => {
-		const n = await new Node().start();
+		const n = await new Node({ jit: JIT }).start();
 		n.k.input("fshalt\n");
 		const r = await n.k.exited;
 		assert.equal(r.reason, "halt");
@@ -171,7 +173,7 @@ describe("halt and reboot", { skip: !!skip }, () => {
 	});
 
 	test("reboot: exited resolves with reason reboot; the same tree boots again", async () => {
-		const n = await new Node().start();
+		const n = await new Node({ jit: JIT }).start();
 		await n.run("echo kept >/usr/glenda/kept");
 		n.k.input("reboot\n");
 		const r = await n.k.exited;
@@ -186,7 +188,7 @@ describe("halt and reboot", { skip: !!skip }, () => {
 	});
 
 	test("a terminal with an nvram gets the key without a prompt", async () => {
-		const n = await new Node({ service: "terminal", nvram: true }).start();
+		const n = await new Node({ service: "terminal", nvram: true, jit: JIT }).start();
 		try {
 			assert.match(await n.run("cat /mnt/factotum/ctl | grep -c 'proto=dp9ik'"), /^1\n$/);
 			assert.equal(await n.run("cat /dev/hostowner; echo"), "glenda\n");

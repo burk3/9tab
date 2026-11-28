@@ -5,7 +5,7 @@
 // the root over TLS with the join key's dp9ik key), and the grid in use:
 // rcpu, rimport, a shared root, ndb/cs names; a joiner with the wrong
 // key; the first node going away and coming back; a joiner's reboot.
-// Needs build/9back.wasm and build/root.tar.gz.
+// Needs build/9back-jit.wasm (GRID_JIT=0: build/9back.wasm) and build/root.tar.gz.
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -16,7 +16,6 @@ import { nodeConf } from "../host/gridconf.mjs";
 import { followFirst } from "../host/follow.mjs";
 import { watchAddress } from "../host/ipwatch.mjs";
 
-const skip = missing();
 const G = "AAAAAAAAAAAAAAAAAAAAAA";
 const KEY = "grid-test-key-0123456789";
 const BIG = 4 << 20;
@@ -26,6 +25,9 @@ const BIG = 4 << 20;
  * 4 s with the JIT
  */
 const JIT = process.env.GRID_JIT !== "0";
+const skip = missing(JIT);
+/** an address as a regular expression */
+const re = (s) => s.replace(/\./g, "\\.");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** deterministic bytes */
@@ -88,10 +90,14 @@ describe("grid on a loop hub", { skip: skip ?? false }, () => {
 
 	test("the joiners booted unattended, addresses from DHCP", async () => {
 		for (const n of [cpu, term]) assert.doesNotMatch(n.text, /bootargs is|authid:|password:|user\[|fs address is/);
-		assert.match(await cpu.run("cat /net/ndb"), /^ip=10\.9\.0\.10 ipmask=255\.255\.255\.0 [^\n]*\n\tsys=cpu-1\n[\s\S]*\tfs=10\.9\.0\.1\n\tauth=10\.9\.0\.1\n/);
-		assert.match(await term.run("cat /net/ndb"), /^ip=10\.9\.0\.11 ipmask=255\.255\.255\.0 [^\n]*\n\tsys=term-1\n/);
+		// addresses from dhcpd's pool (10.9.0.100 up), as the hosts saw them in the frames
+		assert.match(learnt.cpu ?? "", /^10\.9\.0\.1\d\d$/);
+		assert.match(learnt.term ?? "", /^10\.9\.0\.1\d\d$/);
+		assert.notEqual(learnt.cpu, learnt.term);
+		assert.match(await cpu.run("cat /net/ndb"), new RegExp(`^ip=${re(learnt.cpu)} ipmask=255\\.255\\.255\\.0 [^\\n]*\\n\\tsys=cpu-1\\n[\\s\\S]*\\tfs=10\\.9\\.0\\.1\\n\\tauth=10\\.9\\.0\\.1\\n`));
+		assert.match(await term.run("cat /net/ndb"), new RegExp(`^ip=${re(learnt.term)} ipmask=255\\.255\\.255\\.0 [^\\n]*\\n\\tsys=term-1\\n`));
 		assert.match(await first.run("cat /net/ipifc/0/status"), /^\t10\.9\.0\.1\s+\/120\s+10\.9\.0\.0\s/m);
-		assert.match(await cpu.run("cat /net/ipifc/0/status"), /^\t10\.9\.0\.10\s+\/120\s+10\.9\.0\.0\s/m);
+		assert.match(await cpu.run("cat /net/ipifc/0/status"), new RegExp(`^\\t${re(learnt.cpu)}\\s+/120\\s+10\\.9\\.0\\.0\\s`, "m"));
 		assert.match(await cpu.run("cat /dev/sysname; echo; cat /dev/hostowner; echo"), /^cpu-1\nglenda\n$/);
 		assert.match(await term.run("cat /dev/sysname; echo; echo $service"), /^term-1\nterminal\n$/);
 		// each has the grid's dp9ik key from its nvram, and no other
@@ -101,14 +107,18 @@ describe("grid on a loop hub", { skip: skip ?? false }, () => {
 		const ps = await first.run("ps");
 		for (const p of ["keyfs", "dhcpd", "listen", "cs"]) assert.match(ps, new RegExp(`^\\S+\\s+\\d+\\s.*\\b${p}$`, "m"), p);
 		assert.match(await first.run("cat /lib/ndb/grid"), new RegExp(`^sys=fs dom=fs\\.9back ether=${macHex(pf.mac)} ip=10\\.9\\.0\\.1\\n`, "m"));
-		assert.deepEqual(learnt, { first: "10.9.0.1", cpu: "10.9.0.10", term: "10.9.0.11" });
+		assert.equal(learnt.first, "10.9.0.1");
+		// the first node's host names them with the addresses dhcpd gave them
+		const ndb = await first.run("cat /lib/ndb/grid");
+		assert.match(ndb, new RegExp(`^sys=cpu-1 dom=cpu-1\\.9back ip=${re(learnt.cpu)}\\n`, "m"));
+		assert.match(ndb, new RegExp(`^sys=term-1 dom=term-1\\.9back ip=${re(learnt.term)}\\n`, "m"));
 		assert.match(await cpu.run("ns | grep ' /root'"), /^mount -C \/srv\/boot \/root\s*$/m);
 	});
 
 	test("names: ndb/cs resolves every node on every node", async () => {
 		for (const n of [first, cpu, term]) {
-			assert.equal(await n.run("ndb/query sys term-1 ip"), "10.9.0.11\n");
-			assert.match(await n.run("echo 'tcp!cpu-1!rcpu' | ndb/csquery"), /^> \/net\/tcp\/clone 10\.9\.0\.10!17019$/m);
+			assert.equal(await n.run("ndb/query sys term-1 ip"), learnt.term + "\n");
+			assert.match(await n.run("echo 'tcp!cpu-1!rcpu' | ndb/csquery"), new RegExp(`^> /net/tcp/clone ${re(learnt.cpu)}!17019$`, "m"));
 			assert.match(await n.run("echo 'tcp!fs!rcpu' | ndb/csquery"), /^> \/net\/tcp\/clone 10\.9\.0\.1!17019$/m);
 		}
 	});
@@ -198,7 +208,8 @@ describe("grid on a loop hub", { skip: skip ?? false }, () => {
 		assert.equal(r.reason, "reboot");
 		term = joiner("term", "term-1", pt);
 		await term.start();
-		assert.match(await term.run("cat /net/ndb | sed 1q"), /^ip=10\.9\.0\.11 /);
+		// dhcpd binds the address to the client id (the MAC): the same one again
+		assert.match(await term.run("cat /net/ndb | sed 1q"), new RegExp(`^ip=${re(learnt.term)} `));
 	});
 
 	test("a joiner with the wrong key fails clearly and powers off", async () => {
@@ -213,7 +224,7 @@ describe("grid on a loop hub", { skip: skip ?? false }, () => {
 	/** a first node on an existing tree (its tab's machine booted again) */
 	function firstOfTree(port, root) {
 		return new Node({
-			service: "cpu", key: KEY, ether: port, root,
+			jit: JIT, service: "cpu", key: KEY, ether: port, root,
 			confText: nodeConf({ role: "first", name: "fs", grid: G, key: KEY }),
 		});
 	}

@@ -11,6 +11,8 @@
  *   role=first|cpu|term
  *   name=<sysname>
  *   conf=<text>  extra boot configuration lines (URI-encoded, `\n`-separated)
+ *   jit=0        run user code interpreted (default: with kwemu's JIT when
+ *                this browser can; host/node.mjs chooseKernel)
  *
  * Pure: no DOM, no I/O. Randomness comes from crypto.getRandomValues
  * unless a source is passed in.
@@ -42,6 +44,7 @@ export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,26}$/;
  * @property {Role|null} role
  * @property {string|null} name
  * @property {string} conf   extra boot configuration ('' if none)
+ * @property {boolean} jit   false when the fragment says jit=0 (or false, off, no)
  * @property {boolean} ok    grid and key are both present and valid
  * @property {string[]} errors  what was present but invalid
  */
@@ -128,12 +131,14 @@ export function parseFragment(hash) {
 	const role = /** @type {Role|null} */ (take('role', (v) => ROLES.includes(v)));
 	const name = take('name', (v) => NAME_RE.test(v));
 	const conf = cleanConf(kv.get('conf') ?? '');
-	return { grid, key, role, name, conf, ok: grid !== null && key !== null, errors };
+	const jit = !/^(0|false|off|no)$/i.test(kv.get('jit') ?? '');
+	return { grid, key, role, name, conf, jit, ok: grid !== null && key !== null, errors };
 }
 
 /**
- * The fragment text (without `#`) for a set of parameters; empty ones are left out.
- * @param {{ grid?: string|null, key?: string|null, role?: string|null, name?: string|null, conf?: string|null }} p
+ * The fragment text (without `#`) for a set of parameters; empty ones are
+ * left out, and jit only when it is false (`jit=0`).
+ * @param {{ grid?: string|null, key?: string|null, role?: string|null, name?: string|null, conf?: string|null, jit?: boolean }} p
  */
 export function toFragment(p) {
 	const out = [];
@@ -141,6 +146,7 @@ export function toFragment(p) {
 		const v = p[k];
 		if (v) out.push(k + '=' + encodeURIComponent(v));
 	}
+	if (p.jit === false) out.push('jit=0');
 	return out.join('&');
 }
 

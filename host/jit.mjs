@@ -94,6 +94,36 @@ const NUDGE_BYTES = 64 << 20;
 const NUDGE_MAX = 2 ** 32;
 const NUDGE_PATIENCE_MS = 250;
 
+/**
+ * A module like the JIT's in what it asks of the engine: it imports a
+ * funcref table as env.table and exports f, which returns 42.
+ */
+const JIT_PROBE = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 2, 15, 1, 3, 101, 110, 118, 5, 116, 97, 98, 108, 101, 1, 112, 0, 1,
+  3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0, 10, 6, 1, 4, 0, 65, 42, 11]);
+
+/**
+ * Why this environment cannot run kwemu's JIT, or null if it can: the JIT
+ * compiles small modules synchronously (new WebAssembly.Module, refused
+ * where a Content-Security-Policy lacks 'wasm-unsafe-eval', and on some
+ * engines' main threads above a size limit; the node runs in a Worker),
+ * instantiates them with the kernel's table and stores their function in
+ * it. This does all of that once with a tiny module.
+ * @returns {string|null}
+ */
+export function jitUnusable() {
+  try {
+    if (typeof WebAssembly !== "object" || typeof WebAssembly.Module !== "function" || typeof WebAssembly.Instance !== "function")
+      return "no synchronous WebAssembly.Module";
+    const table = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
+    const f = new WebAssembly.Instance(new WebAssembly.Module(JIT_PROBE), { env: { table } }).exports.f;
+    table.set(0, f);
+    if (/** @type {any} */ (table.get(0))() !== 42) return "a compiled module returned the wrong value";
+    return null;
+  } catch (e) {
+    return /** @type {Error} */ (e)?.message || String(e);
+  }
+}
+
 /** Whether this engine compiles fixed-width SIMD (caps bit 5). */
 export function jitSimd() {
   try {

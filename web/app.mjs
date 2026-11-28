@@ -93,7 +93,7 @@ async function landing(f) {
 	app.replaceChildren(view);
 	start.addEventListener('click', () => {
 		const { grid, key } = newGrid();
-		const p = { grid, key, role: 'first', name: defaultName('first'), conf: f.conf };
+		const p = { grid, key, role: 'first', name: defaultName('first'), conf: f.conf, jit: f.jit };
 		history.replaceState(null, '', '#' + toFragment(p));
 		current = location.hash;
 		runNode(p, true);
@@ -125,7 +125,7 @@ function joinProblem(text) {
 // ---- the node ----
 
 /**
- * @param {{ grid: string, key: string, role: string, name: string, conf: string }} p
+ * @param {{ grid: string, key: string, role: string, name: string, conf: string, jit?: boolean }} p
  * @param {boolean} fresh  this tab just created the grid
  */
 async function runNode(p, fresh) {
@@ -142,7 +142,7 @@ async function runNode(p, fresh) {
 	app.replaceChildren(ui.root);
 	const cons = new Console(ui.consoleEl, { onInput: (d) => worker.postMessage({ t: 'input', data: d }) });
 	const device = describeDevice();
-	const st = { state: 'loading', message: '', net: 'connecting', mac: '', peers: /** @type {any[]} */ ([]), me: '', stats: /** @type {any} */ (null), progress: '' };
+	const st = { state: 'loading', message: '', net: 'connecting', mac: '', peers: /** @type {any[]} */ ([]), me: '', stats: /** @type {any} */ (null), progress: '', kernel: '' };
 
 	const worker = new Worker(new URL('node-worker.mjs', import.meta.url), { type: 'module', name: `9back ${p.name}` });
 	worker.onerror = (e) => {
@@ -166,6 +166,10 @@ async function runNode(p, fresh) {
 			st.progress = m.total ? `kernel ${Math.round((100 * m.got) / m.total)}%` : '';
 			renderStatus();
 			break;
+		case 'kernel':
+			st.kernel = m.jit ? 'JIT' : 'interpreter';
+			renderStatus();
+			break;
 		case 'stats':
 			st.stats = m;
 			renderStatus();
@@ -186,7 +190,7 @@ async function runNode(p, fresh) {
 	worker.postMessage({
 		t: 'start', role: p.role, name: p.name, grid: p.grid,
 		conf: nodeConf({ role: p.role, name: p.name, grid: p.grid, key: p.key, conf: p.conf }),
-		transport: hub ? 'ws' : 'bc', origin: location.origin,
+		transport: hub ? 'ws' : 'bc', origin: location.origin, jit: p.jit !== false,
 		hello: { name: p.name, role: p.role, device },
 	});
 	cons.note(`9back: node ${p.name} (${ROLE_LABEL[p.role]}) in grid ${shortGrid(p.grid)}, `
@@ -212,6 +216,7 @@ async function runNode(p, fresh) {
 		const s = st.stats;
 		const bits = [];
 		if (st.progress) bits.push(st.progress);
+		if (st.kernel) bits.push(st.kernel);
 		if (s && s.uptime) bits.push('up ' + duration(s.uptime));
 		if (s && s.kernel) {
 			const k = s.kernel;
@@ -404,7 +409,7 @@ if (page === 'join') {
 	else {
 		const role = f.role && JOIN_ROLES.includes(f.role) ? f.role : 'term';
 		const name = f.name ?? defaultName(role);
-		const p = { grid: f.grid, key: f.key, role, name, conf: f.conf };
+		const p = { grid: f.grid, key: f.key, role, name, conf: f.conf, jit: f.jit };
 		history.replaceState(null, '', '#' + toFragment(p));
 		current = location.hash;
 		runNode(/** @type {any} */ (p), false);
@@ -412,7 +417,7 @@ if (page === 'join') {
 } else if (f.ok) {
 	const role = f.role ?? 'term';
 	const name = f.name ?? defaultName(role);
-	const p = { grid: f.grid, key: f.key, role, name, conf: f.conf };
+	const p = { grid: f.grid, key: f.key, role, name, conf: f.conf, jit: f.jit };
 	if (!f.name || !f.role) history.replaceState(null, '', '#' + toFragment(p));
 	current = location.hash;
 	runNode(/** @type {any} */ (p), false);

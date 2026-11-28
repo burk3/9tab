@@ -99,6 +99,16 @@ something it states, change the statement in the same piece of work.
 `host/node.mjs` (`runNode`) runs one node, as a tab's worker and the CLI
 (`node host/cli.mjs --hub URL --grid ID --key K --role R`) do.
 
+- **Kernel**: a node runs user code with kwemu's JIT
+  (`build/9back-jit.wasm`) unless the page fragment says `jit=0` or the
+  CLI `--no-jit`. `chooseKernel` (`host/node.mjs`) first checks that the
+  environment can run the JIT (`jitUnusable` in `host/jit.mjs`:
+  synchronous compile and instantiate of a small module with a table
+  import, as the JIT does), then fetches only the kernel it will run; when
+  the JIT cannot run, the JIT kernel does not load, or it does not boot,
+  the node runs the interpreter kernel (`build/9back.wasm`) and its
+  console (page note, CLI stderr) gets one line saying why.
+
 - **A grid** has a random id, a join key and one *first node*, the tab
   that created it. Its network is 10.9.0.0/24, authdom `9back`, user
   `glenda` everywhere. The first node (10.9.0.1) is the only node with a
@@ -111,12 +121,29 @@ something it states, change the statement in the same piece of work.
   `nobootprompt=tls bootretry=3 nora6=1`: DHCP (net.rc), then the root
   from `tcp!$fs!17020` with srvtls, authenticated by dp9ik and encrypted.
 - **Files the host writes** into the first node's tree (`host/grid.mjs`):
-  `/adm/keys` (`keysFile()`, for auth/keyfs), `/lib/ndb/grid` (one
-  `sys= dom= ether= ip=` line per node, by MAC: 10.9.0.1 for the first,
-  10.9.0.10 up for the others as they appear in the peers list) and
-  `/cfg/<first>/cpustart` (`ip/dhcpd 10.9.0.100 100`; with `fstcp=1`,
-  also an unauthenticated 9fs on tcp564 as none, for `nobootprompt=tcp`
-  debugging). Static configuration is in the overlay: `/lib/ndb/local`
+  `/adm/keys` (`keysFile()`, for auth/keyfs), `/cfg/<first>/cpustart`
+  (`ip/dhcpd 10.9.0.100 100`; with `fstcp=1`, also an unauthenticated 9fs
+  on tcp564 as none, for `nobootprompt=tcp` debugging) and
+  `/lib/ndb/grid`: the first node's static entry (`sys= dom= ether=
+  ip=10.9.0.1`), and a `sys= dom= ip=` entry (no `ether=`) for every other
+  node in the peers list that dhcpd has given an address. Addresses come
+  only from dhcpd's pool: the host reads dhcpd's own lease records
+  (`/lib/ndb/dhcp/<ip>`: lease end, client id `id01<mac>`) as dhcpd writes
+  them, and falls back to a peer's `device.ip` only for an address no
+  record names. So a joiner's hello may come before or after its DHCP;
+  dhcpd binds an address to the client id, so a node that reboots (same
+  port, same MAC) gets the same one; a node that leaves the peers list is
+  dropped; one address is never listed twice, nor one node twice. Names
+  (`names()` in `host/grid.mjs`): the first node has its own; any other
+  node has its hello's name unless a node earlier in the peers list (by
+  `since`) has it, in which case it is listed as `<name>-<last 4 hex of
+  its MAC>` and its host prints `9back: another node of the grid has the
+  name N; the grid's ndb calls this node N-xxxx` on its console (and
+  `... calls this node N again` when the name is free again). On that
+  node itself its own name still means itself (`/net/ndb` comes first in
+  cs's database). ndb/cs on every node sees a changed `/lib/ndb/grid` by
+  itself (libndb re-opens a database file whose qid changed before each
+  search): nobody writes `refresh`. Static configuration is in the overlay: `/lib/ndb/local`
   (the ipnet with fs, auth, authdom; `file=/lib/ndb/grid`),
   `/rc/bin/service/tcp17020` (`tlssrv -a /bin/exportfs -r /root`: the
   root, served to the authenticated user), `cpurc.local`/`termrc.local`
@@ -124,7 +151,7 @@ something it states, change the statement in the same piece of work.
 - **Services, all stock**: cpurc configures the first node from ndb
   (`ipconfig -N`), finds it is the auth server (ndb `auth=`), runs keyfs
   and authsrv (tcp567) and the listeners; every cpu node serves rcpu
-  (tcp17019) and tcp17020. ndb/cs on every node resolves the names (the
+  (tcp17019) and tcp17020; terminals serve neither. ndb/cs on every node resolves the names (the
   shared `/lib/ndb/grid`). All nodes share one writable root (the first
   node's tree, as glenda); `/tmp` is per node.
 - **Failure**: a joiner whose key is wrong prints tlsclient's
@@ -256,7 +283,7 @@ the work that introduces them, in this section, before the code is written.
 
 ```sh
 node tools/build.mjs            # everything that is stale -> build/9back.wasm, build/9back-jit.wasm
-node host/cli.mjs [--jit]       # boot it under Node (Ctrl-] quits)
+node host/cli.mjs [--jit]       # boot it under Node (Ctrl-] quits); --hub mode: JIT unless --no-jit
 node tools/mkseedroot.mjs       # root image from the seed (tools/root.proto; --full) -> build/root.tar.gz
 node host/cli.mjs --root build/root.tar.gz   # boot the stock way onto that tree (behind #Z) [--service cpu] [--key k]
 node tools/mkarm64.mjs          # rebuild the checked-in arm64 binaries in the 9front VM (QEMU)

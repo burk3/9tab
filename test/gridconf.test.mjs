@@ -40,14 +40,18 @@ test('newGrid: 128-bit base64url id and key, distinct, hub-compatible', () => {
 
 test('parseFragment: all parameters, with or without #', () => {
 	const f = parseFragment(`#grid=${G}&key=${K}&role=cpu&name=cpu-1a2b&conf=selftest%3D1`);
-	assert.deepEqual(f, { grid: G, key: K, role: 'cpu', name: 'cpu-1a2b', conf: 'selftest=1', ok: true, errors: [] });
+	assert.deepEqual(f, { grid: G, key: K, role: 'cpu', name: 'cpu-1a2b', conf: 'selftest=1', jit: true, ok: true, errors: [] });
 	assert.deepEqual(parseFragment(`grid=${G}&key=${K}`).ok, true);
 	assert.equal(parseFragment(`grid=${G}&key=${K}`).role, null);
 });
 
 test('parseFragment: empty, partial and bad input', () => {
-	assert.deepEqual(parseFragment(''), { grid: null, key: null, role: null, name: null, conf: '', ok: false, errors: [] });
-	assert.deepEqual(parseFragment('#conf=selftest%3D1'), { grid: null, key: null, role: null, name: null, conf: 'selftest=1', ok: false, errors: [] });
+	assert.deepEqual(parseFragment(''), { grid: null, key: null, role: null, name: null, conf: '', jit: true, ok: false, errors: [] });
+	assert.deepEqual(parseFragment('#conf=selftest%3D1'), { grid: null, key: null, role: null, name: null, conf: 'selftest=1', jit: true, ok: false, errors: [] });
+	/* jit=0 turns the JIT off; anything else leaves it on */
+	assert.equal(parseFragment(`#grid=${G}&key=${K}&jit=0`).jit, false);
+	assert.equal(parseFragment('#jit=off').jit, false);
+	assert.equal(parseFragment('#jit=1').jit, true);
 	const bad = parseFragment('#grid=short&key=bad!key&role=root&name=a%20b&x=1');
 	assert.equal(bad.ok, false);
 	assert.deepEqual(bad.errors, ['grid', 'key', 'role', 'name']);
@@ -65,6 +69,9 @@ test('toFragment round-trips through parseFragment', () => {
 	const f = parseFragment('#' + s);
 	assert.deepEqual({ grid: f.grid, key: f.key, role: f.role, name: f.name, conf: f.conf }, p);
 	assert.equal(toFragment({ grid: G, key: null, conf: '' }), `grid=${G}`);
+	assert.equal(toFragment({ grid: G, jit: true }), `grid=${G}`);
+	assert.equal(toFragment({ grid: G, jit: false }), `grid=${G}&jit=0`);
+	assert.equal(parseFragment('#' + toFragment({ ...p, jit: false })).jit, false);
 });
 
 test('joinUrl: hub and static layouts; key only after #', () => {

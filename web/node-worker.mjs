@@ -181,10 +181,11 @@ let device = {};
 
 /**
  * @param {{ role: string, name: string, grid: string, conf: string, transport: 'ws'|'bc',
- *   origin: string, hello: any, wasmUrl?: string, rootUrl?: string }} m
+ *   origin: string, hello: any, jit?: boolean, wasmUrl?: string, jitUrl?: string, rootUrl?: string }} m
  */
 async function start(m) {
 	const wasmUrl = m.wasmUrl ?? new URL('../build/9back.wasm', import.meta.url).href;
+	const jitUrl = m.jitUrl ?? new URL('../build/9back-jit.wasm', import.meta.url).href;
 	const rootUrl = m.rootUrl ?? new URL('../build/root.tar.gz', import.meta.url).href;
 	device = m.hello?.device ?? {};
 	try {
@@ -202,15 +203,17 @@ async function start(m) {
 	setInterval(postStats, STATSMS);
 	try {
 		setState('loading');
-		const [module, root] = await Promise.all([
-			loadKernel(wasmUrl),
+		const { runNode, chooseKernel } = await import('../host/node.mjs');
+		const [kernel, root] = await Promise.all([
+			chooseKernel({ jit: m.jit !== false, load: (jit) => loadKernel(jit ? jitUrl : wasmUrl), log: note }),
 			m.role === 'first' ? fetchRoot(rootUrl) : Promise.resolve(undefined),
 		]);
-		const { runNode } = await import('../host/node.mjs');
+		post({ t: 'kernel', jit: kernel.jit });
 		const key = /^gridkey=(\S+)$/m.exec(m.conf)?.[1];
 		if (!key) throw new Error('no join key in the boot configuration');
 		node = await runNode({
-			wasm: module, role: /** @type {any} */ (m.role), name: m.name, grid: m.grid, key,
+			wasm: kernel.wasm, jit: kernel.jit, interpreter: () => loadKernel(wasmUrl),
+			role: /** @type {any} */ (m.role), name: m.name, grid: m.grid, key,
 			confText: m.conf, port: port ?? undefined, root, device,
 			onConsole,
 			onState(s) {
