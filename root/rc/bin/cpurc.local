@@ -2,3 +2,14 @@
 # 9back: the host device after /dev: pmctl, which scram (fshalt) uses to
 # power off, and nvram
 bind -qa '#Z' /dev
+
+# 9back: a node booted from the grid's root (bootargs tls or tcp, not
+# host) shares /usr/$user/tmp with every other node: keep /tmp in memory
+if(! ~ $bootargs host*)
+	ramfs
+
+# 9back: the host's clock is this machine's real-time clock (#r/rtc);
+# keep time by it, as terminals do, not by NTP (cpurc starts none when
+# timesync is running)
+if(! ps | grep -s timesync)
+	aux/timesync -rLa1000000

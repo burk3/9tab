@@ -95,19 +95,48 @@ something it states, change the statement in the same piece of work.
 
 ## Grid and join
 
-The model is tabernetes' "open a page, become a node", done the Plan 9
-way: the cluster is not on a server, it is in the tabs.
+"Open a page, become a node", the Plan 9 way: the cluster is in the tabs.
+`host/node.mjs` (`runNode`) runs one node, as a tab's worker and the CLI
+(`node host/cli.mjs --hub URL --grid ID --key K --role R`) do.
 
-- **A grid** has a random id and one *first node*: the tab that created
-  it. The first node is the grid's auth server, file server and DHCP
-  server (`10.9.0.1`); it is the only node that loads the root image.
-- **Joining** is opening the join URL, which is what the grid page's QR
-  code encodes: `<origin>/join#grid=<id>&key=<secret>&role=<cpu|term>`.
-  Everything after `#` stays in the browser. A joining node downloads only
-  the kernel, gets its address by DHCP, and boots diskless from the first
-  node (`nobootprompt=tcp`), with its factotum key derived from `key`, so
-  nobody types anything. A phone that scans the code is a node seconds
-  later.
+- **A grid** has a random id, a join key and one *first node*, the tab
+  that created it. Its network is 10.9.0.0/24, authdom `9back`, user
+  `glenda` everywhere. The first node (10.9.0.1) is the only node with a
+  root image: it is the file, auth, DHCP and cpu server.
+- **Boot keys** (`host/gridconf.mjs` `nodeConf`): every node gets
+  `console=0 sysname= service= user=glenda` and `nvram=#Z/nvram`, an nvram
+  from the join key (`gridSecrets(key, {authdom:'9back'}).nvram`;
+  factotum -S loads its dp9ik key, on terminals too). The first node:
+  `nobootprompt=host service=cpu`. Joiners (`cpu`, `term`):
+  `nobootprompt=tls bootretry=3 nora6=1`: DHCP (net.rc), then the root
+  from `tcp!$fs!17020` with srvtls, authenticated by dp9ik and encrypted.
+- **Files the host writes** into the first node's tree (`host/grid.mjs`):
+  `/adm/keys` (`keysFile()`, for auth/keyfs), `/lib/ndb/grid` (one
+  `sys= dom= ether= ip=` line per node, by MAC: 10.9.0.1 for the first,
+  10.9.0.10 up for the others as they appear in the peers list) and
+  `/cfg/<first>/cpustart` (`ip/dhcpd 10.9.0.100 100`; with `fstcp=1`,
+  also an unauthenticated 9fs on tcp564 as none, for `nobootprompt=tcp`
+  debugging). Static configuration is in the overlay: `/lib/ndb/local`
+  (the ipnet with fs, auth, authdom; `file=/lib/ndb/grid`),
+  `/rc/bin/service/tcp17020` (`tlssrv -a /bin/exportfs -r /root`: the
+  root, served to the authenticated user), `cpurc.local`/`termrc.local`
+  (timesync from `#r/rtc`, a ramfs `/tmp` on joiners).
+- **Services, all stock**: cpurc configures the first node from ndb
+  (`ipconfig -N`), finds it is the auth server (ndb `auth=`), runs keyfs
+  and authsrv (tcp567) and the listeners; every cpu node serves rcpu
+  (tcp17019) and tcp17020. ndb/cs on every node resolves the names (the
+  shared `/lib/ndb/grid`). All nodes share one writable root (the first
+  node's tree, as glenda); `/tmp` is per node.
+- **Failure**: a joiner whose key is wrong prints tlsclient's
+  `auth_proxy ... bad key` three times, then `bootrc: tls boot failed 3
+  times; powering off` and halts. When the first node leaves the grid,
+  a joiner's console says so (`host/follow.mjs`); its programs block on
+  the lost root. When a first node is back the joiner boots again. A
+  kernel reboot boots again on the same tree, nvram and port.
+- **Joining** is opening the join URL, which the grid page's QR code
+  encodes: `<origin>/join#grid=<id>&key=<secret>&role=<cpu|term>`.
+  Everything after `#` stays in the browser; the key leaves the node only
+  as dp9ik inside 9front's protocols.
 - **The hub server** (`server/hub.mjs`, Node, no dependencies) is
   deliberately dumb: it serves the static site (`web/`, `host/`, `build/`)
   and runs one learning ethernet switch per grid id over WebSocket. It
@@ -121,12 +150,15 @@ way: the cluster is not on a server, it is in the tabs.
   after connecting and whenever those change; the hub sends every node
   `{"t":"peers","peers":[{id,mac,name,role,device,since}]}` on every change.
   The hub pings every 5 s and drops a socket that misses 15 s.
-  `GET /api/grid/<grid>` returns the same peers list as JSON.
+  `GET /api/grid/<grid>` returns the same peers list as JSON. `/join/`
+  redirects to `/join`.
 - **Node pages** behave like good tabs: screen wake lock while visible,
   rejoin with backoff when the socket drops or the page becomes visible
-  again, a `bye` on `pagehide`. Every node page shows its own console and
-  the shared grid view (who is here, role, address, device), fed by the
-  peers list (hub) or a presence channel (`BroadcastChannel`).
+  again, a `bye` on `pagehide` (on BroadcastChannel the page posts it
+  itself). Every node page shows its own console and the shared grid view
+  (who is here, role, address, device), fed by the peers list (hub) or a
+  presence channel (`BroadcastChannel`); a node's address is learnt from
+  its own frames (`host/ipwatch.mjs`) and published as `device.ip`.
 
 ## Host interface
 
@@ -257,10 +289,12 @@ system root (`tools/rootsrc.mjs`: the seed with the overlay `root/`
 applied). `sys/src/9/boot/` holds bootrc and its method scripts forked
 from 9front; `host.rc` adds the method `host`: `nobootprompt=host` posts
 `#Z/9p` as `/srv/boot`, and everything after that (`/lib/namespace`,
-`/arm64/init`, cpurc/termrc) is stock. bootrc differs from 9front in two
-lines: `host` in its question, and factotum gets `-S` whenever `$nvram`
+`/arm64/init`, cpurc/termrc) is stock. bootrc differs from 9front in three
+places: `host` in its question; factotum gets `-S` whenever `$nvram`
 is set (so a terminal with an nvram gets its key; without one, `-u` and
-`user=glenda` ask nothing). `host/rootimage.mjs` (`bootConf`) gives the
+`user=glenda` ask nothing); with `bootretry=n` it tries `nobootprompt`
+n times, then prints `bootrc: <method> boot failed n times; powering off`
+and writes `power off` to `#Z/pmctl` instead of asking. `host/rootimage.mjs` (`bootConf`) gives the
 keys an unattended boot needs: `console=0 nobootprompt=host
 service=terminal|cpu user=glenda` and `nvram=#Z/nvram` with an nvram;
 the host refuses `service=cpu` without an nvram (`checkBootConf`),

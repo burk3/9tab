@@ -120,6 +120,8 @@ test('describeDevice and deviceSummary', () => {
 	assert.deepEqual(nothing, { platform: '', browser: '', mobile: false, cores: 0, touch: false, screen: '' });
 	assert.equal(deviceSummary(nothing), '');
 	assert.equal(deviceSummary(null), '');
+	assert.equal(deviceSummary({ ip: '10.9.0.10', platform: 'Node' }), '10.9.0.10 · Node');
+	assert.equal(deviceSummary({ ip: 'not an address' }), '');
 	assert.ok(JSON.stringify(iphone).length < 1024);
 
 	/* this Node process */
@@ -130,7 +132,8 @@ test('describeDevice and deviceSummary', () => {
 test('nodeConf', () => {
 	assert.equal(nodeConf({ role: 'first', name: 'fs', grid: G, key: K }),
 		`console=0\nsysname=fs\nservice=cpu\nuser=glenda\nnobootprompt=host\nnvram=#Z/nvram\ngrid=${G}\ngridrole=first\ngridkey=${K}\n`);
-	assert.doesNotMatch(nodeConf({ role: 'cpu', name: 'c', grid: G, key: K }), /nobootprompt|nvram/);
+	assert.match(nodeConf({ role: 'cpu', name: 'c', grid: G, key: K }), /^nobootprompt=tls\nnvram=#Z\/nvram\nbootretry=3\nnora6=1$/m);
+	assert.match(nodeConf({ role: 'term', name: 't', grid: G, key: K }), /^service=terminal\nuser=glenda\nnobootprompt=tls\n/m);
 	assert.match(nodeConf({ role: 'cpu', name: 'cpu-1a2b', grid: G, key: K }), /^service=cpu$/m);
 	const t = nodeConf({ role: 'term', name: 'term-1', grid: G, key: K, conf: 'selftest=1\nbad line\n*debug=1' });
 	assert.match(t, /^service=terminal$/m);

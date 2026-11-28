@@ -45,12 +45,12 @@ Page to worker:
 
 | Message | Meaning |
 | --- | --- |
-| `{t:'start', role, name, grid, conf, transport:'ws'\|'bc', origin, hello:{name,role,device}, wasmUrl?, rootUrl?}` | Boot the node once. `conf` is the full boot configuration text (`nodeConf`). |
+| `{t:'start', role, name, grid, conf, transport:'ws'\|'bc', origin, hello:{name,role,device}, wasmUrl?, rootUrl?}` | Run the node once (`host/node.mjs`). `conf` is the full boot configuration text (`nodeConf`, which carries the join key). |
 | `{t:'input', data}` | Console input, a string or `Uint8Array`. |
 | `{t:'ack'}` | The last `cons` message is on screen; the next may come. |
 | `{t:'hello', hello}` | Update what this node tells the grid (`port.setHello`). |
 | `{t:'visible'}` | The page became visible: reconnect the hub socket now. |
-| `{t:'close'}` | The page is going away: close the port (sends `bye`), stop the kernel. |
+| `{t:'close'}` | The page is going away: close the port (sends `bye`), stop the kernel. On BroadcastChannel the page also posts the `bye` itself. |
 
 Worker to page:
 
@@ -63,7 +63,8 @@ Worker to page:
 | `{t:'note', text}` | A message from the host (not the kernel), shown set apart. |
 | `{t:'stats', uptime, kernel, ether}` | Every second: uptime in ms, `kernel.stats` counters (no event log), `port.stats`. |
 | `{t:'peers', peers, me}` | The grid: `port.peers`, and this node's MAC. |
-| `{t:'net', state, mac}` | Ether port state: `connecting`, `open`, `closed`. |
+| `{t:'net', state, mac, id}` | Ether port state: `connecting`, `open`, `closed`; `id` is the port's presence id (BroadcastChannel), which the page uses to say `bye` for the worker at `pagehide`. |
+| `{t:'address', ip}` | The node's IPv4 address, learnt from its own frames (`host/ipwatch.mjs`); it is also in the hello's `device.ip`, so the grid view shows it. |
 
 ## Running it
 

@@ -347,3 +347,22 @@ test('MAC string helpers', (t) => {
 	assert.equal(parseMac('02:ab:00:01:10'), null);
 	assert.equal(parseMac(7), null);
 });
+
+test('BroadcastChannel: a bye for a port id (what the page posts at pagehide) drops it from the others at once', async () => {
+	const hub = 'byetest' + Math.random().toString(36).slice(2);
+	const a = openEther({ hub, hello: { name: 'a' } });
+	const b = openEther({ hub, hello: { name: 'b' } });
+	try {
+		for (let i = 0; i < 100 && b.peers.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+		assert.equal(b.peers.length, 2);
+		assert.equal(typeof a.id, 'string');
+		const page = new BroadcastChannel('9back.grid.' + hub);
+		page.postMessage({ t: 'bye', id: a.id });
+		page.close();
+		for (let i = 0; i < 100 && b.peers.length > 1; i++) await new Promise((r) => setTimeout(r, 10));
+		assert.deepEqual(b.peers.map((p) => p.name), ['b']);
+	} finally {
+		a.close();
+		b.close();
+	}
+});

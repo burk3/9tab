@@ -21,12 +21,14 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WASM = path.join(ROOT, "build", "9back.wasm");
 const PROMPT = "% ";
 /** served at /bin/... behind #Z */
-const BINS = ["ip/ipconfig", "ip/ping", "aux/listen1", "read"];
+const BINS = ["ip/ipconfig", "ip/ping", "aux/listen1", "read", "wc", "cmp", "ramfs"];
+/** with no nobootprompt, bootrc asks for the boot method; "!rc" answers with a shell */
+const ASKED = /bootargs is \([^)]*\)\[\] $/;
 
 /** @param {Uint8Array} mac */
 const hex = (mac) => [...mac].map((b) => b.toString(16).padStart(2, "0")).join("");
 
-/** rc on a kernel's console (kbdfs=0: the raw uart) */
+/** rc in the boot namespace (bootrc's "!rc"), on the console through kbdfs, which echoes */
 class Shell {
 	/** @param {number} n */
 	constructor(n) {
@@ -42,7 +44,7 @@ class Shell {
 	async start(opts) {
 		this.k = await boot({
 			wasm: fs.readFileSync(WASM),
-			conf: "console=0\nkbdfs=0\n",
+			conf: "console=0\n",
 			...opts,
 			onConsole: (b) => {
 				this.text += this.dec.decode(b, { stream: true }).replace(/\r\n/g, "\n");
@@ -53,18 +55,19 @@ class Shell {
 			this.exit = r;
 			for (const w of this.waiters.splice(0)) w();
 		});
-		await this.until(0, 60000);
+		await this.until(0, 60000, (t) => ASKED.test(t));
+		await this.run("!rc");
 	}
 
 	/** the console text from `from` once it ends with the prompt */
-	until(from, ms = 30000) {
+	until(from, ms = 30000, done = (t) => t.endsWith(PROMPT)) {
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => reject(new Error(`node ${this.n}: timeout; console:\n${this.text.slice(from)}`)), ms);
 			const check = () => {
 				if (this.exit) {
 					clearTimeout(timer);
 					reject(new Error(`node ${this.n}: kernel exited: ${this.exit.reason} ${this.exit.message ?? ""}\n${this.text.slice(from)}`));
-				} else if (this.text.slice(from).endsWith(PROMPT)) {
+				} else if (done(this.text.slice(from))) {
 					clearTimeout(timer);
 					resolve(this.text.slice(from, -PROMPT.length));
 				} else
@@ -74,11 +77,13 @@ class Shell {
 		});
 	}
 
-	/** type a command line; what it printed */
+	/** type a command line; what it printed (after kbdfs's echo of the line) */
 	async run(line, ms) {
 		const from = this.text.length;
 		this.k.input(line + "\n");
-		return this.until(from, ms);
+		const echo = line + "\n";
+		const t = await this.until(from, ms, (t) => t.startsWith(echo) && t.endsWith(PROMPT));
+		return t.slice(echo.length);
 	}
 
 	stop() {
@@ -108,7 +113,7 @@ test("rc on two nodes: ip/ipconfig, ip/ping, a TCP call", async (t) => {
 
 	for (const [i, s] of sh.entries()) {
 		const ip = `10.9.0.${i + 1}`;
-		assert.equal(await s.run("mount -a '#Z/9p' /bin"), "");
+		assert.equal(await s.run("mount -b '#Z/9p' /bin; ramfs"), "");
 		const ls = await s.run("bind -a '#l0' /net; bind -a '#I0' /net; ls /net");
 		for (const f of ["arp", "ether0", "icmp", "ipifc", "ipselftab", "ndb", "tcp", "udp"])
 			assert.match(ls, new RegExp(`^/net/${f}$`, "m"));
@@ -134,15 +139,18 @@ test("rc on two nodes: ip/ipconfig, ip/ping, a TCP call", async (t) => {
 	}
 
 	// TCP calls: aux/listen1 on node 1 runs a command per call (5000: echo
-	// a line with read; 5001: read a line, then send /boot/rc); node 2
+	// a line with read; 5001: read a line, then send /boot/paqfs); node 2
 	// dials from rc as dial(2) does: clone, ctl "connect", data
-	assert.match(await sh[0].run("aux/listen1 -t 'tcp!*!5000' /bin/read &"), /listen tcp!\*!5000 started/);
-	assert.match(await sh[0].run("aux/listen1 -t 'tcp!*!5001' /bin/rc -c 'read >/dev/null; cat /boot/rc' &"), /listen tcp!\*!5001 started/);
+	const started = (p) => sh[0].until(0, 10000, (t) => t.includes(`listen tcp!*!${p} started`));
+	await sh[0].run("aux/listen1 -t 'tcp!*!5000' /bin/read &");
+	await started(5000);
+	await sh[0].run("aux/listen1 -t 'tcp!*!5001' /bin/rc -c 'read >/dev/null; cat /boot/paqfs' &");
+	await started(5001);
 	const dial = (port, then) => `<>/net/tcp/clone { n=\`{read}; echo connect 10.9.0.1!${port} >[1=0]; ${then} }`;
 	assert.equal(await sh[1].run(dial(5000, "echo hello from 2 >/net/tcp/$n/data; cat /net/tcp/$n/data")), "hello from 2\n");
-	const size = Number((await sh[1].run("wc -c </boot/rc")).trim());
+	const size = Number((await sh[1].run("wc -c </boot/paqfs")).trim());
 	const t0 = performance.now();
-	const got = await sh[1].run(dial(5001, "echo go >/net/tcp/$n/data; cat /net/tcp/$n/data >/tmp/got") + "; wc -c </tmp/got; cmp /tmp/got /boot/rc && echo same", 60000);
+	const got = await sh[1].run(dial(5001, "echo go >/net/tcp/$n/data; cat /net/tcp/$n/data >/tmp/got") + "; wc -c </tmp/got; cmp /tmp/got /boot/paqfs && echo same", 60000);
 	const ms = performance.now() - t0;
 	assert.equal(got, `${String(size).padStart(7)}\nsame\n`);
 	console.log(`# tcp: ${size} bytes from listen1 in ${ms.toFixed(0)} ms (rc dial)`);

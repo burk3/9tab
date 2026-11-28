@@ -4,12 +4,17 @@
 //
 //	node host/cli.mjs [--jit] [-w kernel.wasm] [-c key=value]... [--conf file]
 //		[--root image.tar[.gz]] [--service cpu|terminal] [--key secret]
+//	node host/cli.mjs --hub http://host:port --grid id --key joinkey --role first|cpu|term [--name sysname] [--root image]
 //
 // --root serves the image's tree over 9P behind #Z (host/rootimage.mjs)
 // and boots the stock way onto it: nobootprompt=host, user=glenda,
 // service=terminal unless --service says cpu.  A cpu server gets an
 // nvram (#Z/nvram, nvram=#Z/nvram) whose key derives from --key, or from
 // a random secret.  -c lines come after these and win.
+//
+// --hub runs one node of a grid (host/node.mjs, AGENTS.md "Grid and join")
+// over the hub server: the first node (with --root, default
+// build/root.tar.gz) serves the grid; cpu and term nodes boot from it.
 //
 // --jit runs user code with kwemu's JIT (build/9back-jit.wasm).
 // Ctrl-] quits.  When the kernel reboots (reboot, fshalt -r) the CLI
@@ -26,7 +31,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const QUIT = 0x1d; // Ctrl-]
 
 function usage() {
-	process.stderr.write("usage: node host/cli.mjs [--jit] [-w kernel.wasm] [-c key=value]... [--conf file] [--root image.tar[.gz]] [--service cpu|terminal] [--key secret]\n");
+	process.stderr.write("usage: node host/cli.mjs [--jit] [-w kernel.wasm] [-c key=value]... [--conf file] [--root image.tar[.gz]] [--service cpu|terminal] [--key secret]\n       node host/cli.mjs --hub url --grid id --key joinkey --role first|cpu|term [--name sysname] [--root image]\n");
 	process.exit(1);
 }
 
@@ -36,6 +41,8 @@ const conf = [];
 let rootPath = null;
 let service = "terminal";
 let key = null;
+/** @type {{ hub?: string, grid?: string, role?: string, name?: string }} */
+const gridOpts = {};
 const args = process.argv.slice(2);
 for (let i = 0; i < args.length; i++) {
 	const a = args[i];
@@ -46,6 +53,10 @@ for (let i = 0; i < args.length; i++) {
 	else if (a === "--root" && i + 1 < args.length) rootPath = args[++i];
 	else if (a === "--service" && i + 1 < args.length && /^(cpu|terminal)$/.test(args[i + 1])) service = args[++i];
 	else if (a === "--key" && i + 1 < args.length) key = args[++i];
+	else if (a === "--hub" && i + 1 < args.length) gridOpts.hub = args[++i];
+	else if (a === "--grid" && i + 1 < args.length) gridOpts.grid = args[++i];
+	else if (a === "--role" && i + 1 < args.length && /^(first|cpu|term)$/.test(args[i + 1])) gridOpts.role = args[++i];
+	else if (a === "--name" && i + 1 < args.length) gridOpts.name = args[++i];
 	else usage();
 }
 wasmPath ??= path.join(ROOT, "build", jit ? "9back-jit.wasm" : "9back.wasm");
@@ -57,6 +68,8 @@ try {
 	process.stderr.write(`cli: ${wasmPath}: ${e.message} (run node tools/build.mjs)\n`);
 	process.exit(1);
 }
+
+if (gridOpts.hub !== undefined) await gridNode();
 
 let rootfs, nvram;
 /** later lines win: our defaults first */
@@ -136,3 +149,59 @@ else if (r.reason === "trap") process.stderr.write(`\ncli: kernel trapped: ${r.m
 else if (r.reason === "panic") process.stderr.write(`\ncli: kernel panic: ${r.message}\n`);
 else process.stderr.write(`\ncli: kernel ${r.reason}\n`);
 process.exit(r.code);
+
+/**
+ * --hub: one node of a grid over the hub server's WebSocket switch
+ * (host/node.mjs, as a tab runs it).  The first node needs --root.
+ */
+async function gridNode() {
+	const { runNode } = await import("./node.mjs");
+	const { openEther } = await import("./ether.mjs");
+	const { defaultName } = await import("./gridconf.mjs");
+	const role = gridOpts.role ?? "term";
+	const name = gridOpts.name ?? defaultName(role);
+	if (!gridOpts.grid || !key) {
+		process.stderr.write("cli: --hub needs --grid and --key\n");
+		process.exit(1);
+	}
+	const port = openEther({ transport: "ws", url: gridOpts.hub, grid: gridOpts.grid, hello: { name, role, device: { platform: "Node" } } });
+	const tty = process.stdin.isTTY;
+	const tocrlf = (b) => Buffer.from(Buffer.from(b).toString("latin1").replace(/\r?\n/g, "\r\n"), "latin1");
+	/** @type {any} */
+	let node = null;
+	const early = [];
+	if (tty) process.stdin.setRawMode(true);
+	process.stdin.on("data", (d) => {
+		const i = d.indexOf(QUIT);
+		if (i >= 0) {
+			node?.stop();
+			if (!node) process.exit(1);
+			return;
+		}
+		if (node?.kernel) node.input(d);
+		else early.push(Buffer.from(d));
+	});
+	process.stdin.on("end", () => {});
+	const alive = setInterval(() => {
+		if (node?.kernel) for (const b of early.splice(0)) node.input(b);
+	}, 200);
+	try {
+		node = await runNode({
+			wasm: bytes, role, name, grid: gridOpts.grid, key, port, jit,
+			root: role === "first" ? new Uint8Array(fs.readFileSync(rootPath ?? path.join(ROOT, "build", "root.tar.gz"))) : undefined,
+			device: { platform: "Node" },
+			onConsole: (b) => process.stdout.write(tty ? tocrlf(b) : b),
+			onState: (s) => { if (s === "rebooting") process.stderr.write("\ncli: kernel reboot\n"); },
+			onAddress: (ip) => process.stderr.write(`\ncli: ${name} is ${ip}\n`),
+		});
+	} catch (e) {
+		process.stderr.write(`cli: ${e.message}\n`);
+		process.exit(1);
+	}
+	const r = await node.done;
+	clearInterval(alive);
+	port.close();
+	if (tty) process.stdin.setRawMode(false);
+	process.stderr.write(`\ncli: kernel ${r.reason}${r.message ? ": " + r.message : ""}\n`);
+	process.exit(r.code);
+}

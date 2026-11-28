@@ -514,3 +514,12 @@ test('listen avoids ports browsers refuse, and warns when one is asked for', asy
 	await h2.listen(6666, '127.0.0.1').catch(() => {});	/* may be taken on this machine; the warning comes first */
 	assert.match(warnings[0], /6666.*blocked/);
 });
+
+test('/join/ redirects to /join (relative URLs of the join page)', async (t) => {
+	const { base } = await startHub(t);
+	const r = await fetch(`${base}/join/?x=1`, { redirect: 'manual' });
+	assert.equal(r.status, 301);
+	assert.equal(r.headers.get('location'), '/join?x=1');
+	const j = await fetch(`${base}/join`);
+	assert.ok(j.status === 200 || j.status === 404);
+});

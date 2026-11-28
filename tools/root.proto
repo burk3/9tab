@@ -21,6 +21,10 @@
 # rimport, 9fs, hget, cpurc, termrc, ...)
 + rc/**
 
+# the log files syslog(2) appends to (it never creates them: without
+# them messages go to the console)
++ sys/log/*
+
 # configuration
 + adm/**
 + cfg/**

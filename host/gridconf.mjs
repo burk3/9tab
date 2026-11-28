@@ -232,6 +232,7 @@ export function deviceSummary(d) {
 	if (!d || typeof d !== 'object') return '';
 	const parts = [];
 	const str = (v) => (typeof v === 'string' ? v.slice(0, 40) : '');
+	if (typeof d.ip === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(d.ip)) parts.push(d.ip);
 	if (str(d.browser)) parts.push(str(d.browser));
 	if (str(d.platform)) parts.push(str(d.platform));
 	if (Number.isInteger(d.cores) && d.cores > 0) parts.push(d.cores + (d.cores === 1 ? ' core' : ' cores'));
@@ -272,6 +273,10 @@ export function nodeConf(p) {
 	// the first node boots the stock way onto the root it serves itself
 	// (bootrc's host method, #Z/9p), its machine key in #Z/nvram
 	if (p.role === 'first') lines.push('nobootprompt=host', 'nvram=#Z/nvram');
+	// the others boot diskless from it: DHCP, then its root over TLS
+	// authenticated with the join key's dp9ik key (#Z/nvram); bootrc
+	// gives up after bootretry tries and powers off
+	else lines.push('nobootprompt=tls', 'nvram=#Z/nvram', 'bootretry=3', 'nora6=1');
 	lines.push('grid=' + p.grid, 'gridrole=' + p.role, 'gridkey=' + p.key);
 	const extra = cleanConf(p.conf ?? '');
 	if (extra) lines.push(...extra.split('\n'));

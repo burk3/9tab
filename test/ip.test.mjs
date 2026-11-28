@@ -16,8 +16,8 @@ import { createLoopHub } from "../host/ether.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WASM = path.join(ROOT, "build", "9back.wasm");
-/** rc on the console (boot key kbdfs=0: the raw uart) */
-const PROMPT = "% ";
+/** with no root and no nobootprompt, bootrc asks for the boot method (and waits there) */
+const ASKED = (s) => /bootargs is \([^)]*\)\[\] $/.test(s);
 const IDLEMS = 2000;
 
 /** @param {number} ms */
@@ -138,7 +138,7 @@ async function idleRate(k, ms) {
 let baseline = { idles: 0, switches: 0 };
 
 test("no ether port: no #l0, one line", async (t) => {
-	const n = await start({ conf: "console=0\nkbdfs=0\n", until: (s) => s.endsWith(PROMPT) });
+	const n = await start({ conf: "console=0\n", until: ASKED });
 	t.after(() => n.k.stop());
 	await n.reached;
 	const out = n.text();
@@ -163,7 +163,7 @@ test("two kernels: arp, icmp, udp, tcp, il over #l0", async (t) => {
 	const marks = {};
 	for (const i of [0, 1]) {
 		nodes.push(await start({
-			conf: `console=0\nkbdfs=0\nselftestip=${i + 1}\n`,
+			conf: `console=0\nselftestip=${i + 1}\n`,
 			ether: ethers[i],
 			until: done,
 			onLine(l) {
@@ -226,7 +226,8 @@ test("two kernels: arp, icmp, udp, tcp, il over #l0", async (t) => {
 	for (const [i, n] of nodes.entries())
 		console.log(`# node ${i + 1} ether: ${JSON.stringify(n.k.stats.ether)}`);
 
-	// an idle kernel with the stack up idles
+	// an idle kernel with the stack up idles (once user mode has booted to bootrc's question)
+	for (let i = 0; i < 300 && !nodes.every((n) => ASKED(n.text())); i++) await sleep(100);
 	await sleep(500);
 	const rates = await Promise.all(nodes.map((n) => idleRate(n.k, IDLEMS)));
 	for (const [i, r] of rates.entries()) {

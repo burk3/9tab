@@ -203,6 +203,7 @@ for(i in /rc/lib/*.rc){
 # add partitions and binds
 configlocal
 
+bootfirst=$nobootprompt
 while(){
 	@{main}
 
@@ -212,4 +213,17 @@ while(){
 	# cleanup so it can be restarted
 	nobootprompt=()
 	rm -f /srv/^(cfs boot cs dns)
+
+	# 9back: an unattended node (bootretry=n) tries its method n times,
+	# then says so and powers off rather than ask
+	if(! ~ $#bootretry 0 && ! ~ $#bootfirst 0){
+		tries=($tries x)
+		if(~ $#tries $bootretry){
+			echo 'bootrc: '^$bootfirst^' boot failed '^$bootretry^' times; powering off'
+			echo power off >'#Z/pmctl'
+		}
+		echo 'bootrc: '^$bootfirst^' boot failed; trying again'
+		sleep 5
+		nobootprompt=$bootfirst
+	}
 } </dev/cons

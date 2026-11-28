@@ -173,6 +173,7 @@ async function runNode(p, fresh) {
 		case 'net':
 			st.net = m.state;
 			st.mac = m.mac;
+			st.portId = m.id;
 			ui.setNet(hub, st.net);
 			break;
 		case 'peers':
@@ -245,7 +246,17 @@ async function runNode(p, fresh) {
 		if (away > 2000) ui.backgrounded(away);
 	});
 	wake();
-	addEventListener('pagehide', () => worker.postMessage({ t: 'close' }));
+	addEventListener('pagehide', () => {
+		worker.postMessage({ t: 'close' });
+		// the worker may be gone before it says bye: on BroadcastChannel, say it for it
+		if (!hub && st.portId) {
+			try {
+				const bc = new BroadcastChannel('9back.grid.' + p.grid);
+				bc.postMessage({ t: 'bye', id: st.portId });
+				bc.close();
+			} catch {}
+		}
+	});
 	addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 	if (p.role === 'first') {
 		addEventListener('beforeunload', (e) => {

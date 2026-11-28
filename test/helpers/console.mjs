@@ -31,7 +31,9 @@ export function missing(jit = false) {
 export class Node {
 	/**
 	 * @param {{ jit?: boolean, service?: 'cpu'|'terminal', nvram?: boolean, key?: string,
-	 *   conf?: string[], tree?: (tree: import('../../host/rootfs.mjs').Tree) => void }} [o]
+	 *   conf?: string[], tree?: (tree: import('../../host/rootfs.mjs').Tree) => void,
+	 *   image?: boolean, root?: { tree: any, fs: any }, ether?: any, confText?: string, bootms?: number }} [o]
+	 *   image false: no root of its own (a joining node; confText says how it boots)
 	 */
 	constructor(o = {}) {
 		this.o = o;
@@ -47,16 +49,16 @@ export class Node {
 	async start() {
 		const o = this.o;
 		const t0 = performance.now();
-		const img = await loadRootImage(new Uint8Array(fs.readFileSync(IMAGE)));
-		this.tree = img.tree;
-		this.fs = img.fs;
-		if (o.tree) o.tree(img.tree);
+		const img = o.root ?? (o.image === false ? null : await loadRootImage(new Uint8Array(fs.readFileSync(IMAGE))));
+		this.tree = img?.tree;
+		this.fs = img?.fs;
+		if (o.tree && img) o.tree(img.tree);
 		const service = o.service ?? "terminal";
 		this.nvram = o.nvram === false ? undefined : (service === "cpu" || o.nvram || o.key) ? machineNvram({ key: o.key }) : undefined;
-		this.conf = [...bootConf({ service, nvram: !!this.nvram }), ...(o.conf ?? [])].join("\n") + "\n";
+		this.conf = o.confText ?? [...bootConf({ service, nvram: !!this.nvram }), ...(o.conf ?? [])].join("\n") + "\n";
 		/* count what the boot pulls from the host */
 		this.reads = { treads: 0, bytes: 0 };
-		const inner = img.fs;
+		const inner = img?.fs;
 		const reads = this.reads;
 		const counting = {
 			connection() {
@@ -79,8 +81,9 @@ export class Node {
 			wasm: fs.readFileSync(o.jit ? WASMJIT : WASM),
 			conf: this.conf,
 			jit: !!o.jit,
-			fs: counting,
+			fs: inner ? counting : undefined,
 			nvram: this.nvram,
+			ether: o.ether,
 			onConsole: (b) => {
 				this.text += this.dec.decode(b, { stream: true }).replaceAll("\r\n", "\n");
 				for (const w of this.waiters.splice(0)) w();
@@ -92,7 +95,7 @@ export class Node {
 		});
 		this.loadms = this.t0 - t0;
 		const shell = service === "cpu" ? /# $/ : /term% $/;
-		await this.until((t) => shell.test(t), 0, 120000);
+		await this.until((t) => shell.test(t), 0, o.bootms ?? 120000);
 		this.bootms = performance.now() - this.t0;
 		this.bootreads = { ...reads };
 		/* let boot-time daemons finish talking, then take over the prompt */
@@ -133,7 +136,7 @@ export class Node {
 	}
 
 	/** type a line and wait for the prompt; the text after the line's echo */
-	async type(line, ms = 30000) {
+	async type(line, ms = 60000) {
 		const from = this.text.length;
 		this.k.input(line + "\n");
 		const echo = line + "\n";

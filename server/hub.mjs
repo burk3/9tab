@@ -443,7 +443,7 @@ export function createHub(opts = {}) {
 	 * @param {string} p decoded path
 	 */
 	function lookup(p) {
-		if (p === '/join' || p === '/join/') p = '/join.html';
+		if (p === '/join') p = '/join.html';
 		for (const [prefix, base] of mounts) {
 			if (!p.startsWith(prefix)) continue;
 			const segs = p.slice(prefix.length).split('/');
@@ -485,6 +485,12 @@ export function createHub(opts = {}) {
 		let p;
 		try { p = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname); } catch { return plain(res, 400, 'bad url\n', head); }
 
+		// the join page's relative URLs break under /join/: send it to /join (the fragment stays with the browser)
+		if (p === '/join/') {
+			const q = new URL(req.url ?? '/', 'http://x').search;
+			res.writeHead(301, { Location: '/join' + q, 'Content-Length': 0, 'Cache-Control': 'no-cache' });
+			return res.end();
+		}
 		const api = /^\/api\/grid\/([^/]+)$/.exec(p);
 		if (api) {
 			if (!GRID_RE.test(api[1])) return plain(res, 400, 'bad grid id\n', head);

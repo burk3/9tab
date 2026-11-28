@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 /**
  * The Web Worker that owns one node: it fetches and compiles the kernel,
- * opens the node's ether port, loads the root image on the first node,
- * boots the kernel and talks to its page over postMessage. The protocol
+ * opens the node's ether port, fetches the root image on the first node,
+ * runs the node (host/node.mjs: its grid role, nvram, reboots, address) and talks to its page over postMessage. The protocol
  * is in web/README.md ("Worker messages").
  *
  * Console output is batched: at most one `cons` message is in flight;
@@ -11,7 +11,6 @@
  * kernel cannot flood the page.
  */
 
-import { boot } from '../host/kernel.mjs';
 import { openEther, macToString } from '../host/ether.mjs';
 
 const MAXPENDING = 1 << 20;	/* console bytes kept while the page is busy */
@@ -20,7 +19,7 @@ const BATCHMS = 16;
 const STATSMS = 1000;
 
 /** @type {any} */
-let kernel = null;
+let node = null;
 /** @type {import('../host/ether.mjs').EtherPort | null} */
 let port = null;
 let t0 = 0;
@@ -109,11 +108,11 @@ function postPeers() {
 
 function postNet() {
 	if (!port) return;
-	post({ t: 'net', state: port.state, mac: macToString(port.mac) });
+	post({ t: 'net', state: port.state, mac: macToString(port.mac), id: port.id });
 }
 
 function postStats() {
-	const k = kernel?.stats;
+	const k = node?.kernel?.stats;
 	post({
 		t: 'stats',
 		uptime: t0 ? performance.now() - t0 : 0,
@@ -163,30 +162,31 @@ async function loadKernel(url) {
 }
 
 /**
- * The first node's root file system, or undefined when there is no image.
+ * The first node's root image, as a byte stream (host/rootimage.mjs
+ * loads it).
  * @param {string} url
  */
-async function loadRoot(url) {
+async function fetchRoot(url) {
 	const res = await fetch(url);
-	if (res.status === 404) {
-		note('no root image (build/root.tar.gz is not built); booting without a root file system');
-		return undefined;
-	}
+	if (res.status === 404) throw new Error('the first node needs the root image: build/root.tar.gz is not built (node tools/mkseedroot.mjs)');
 	if (!res.ok || !res.body) throw new Error(`${new URL(url).pathname}: HTTP ${res.status}`);
-	const { loadRootImage } = await import('../host/rootimage.mjs');
 	note('loading the root image');
-	const r = await loadRootImage(res.body);
-	note(`root image: ${r.files} files, ${r.dirs} directories`);
-	return r.fs;
+	return res.body;
 }
+
+/** this node's address, learnt from its frames (host/ipwatch.mjs), kept in its hello */
+let address = null;
+/** @type {any} */
+let device = {};
 
 /**
  * @param {{ role: string, name: string, grid: string, conf: string, transport: 'ws'|'bc',
- *   origin: string, hello: object, wasmUrl?: string, rootUrl?: string }} m
+ *   origin: string, hello: any, wasmUrl?: string, rootUrl?: string }} m
  */
 async function start(m) {
 	const wasmUrl = m.wasmUrl ?? new URL('../build/9back.wasm', import.meta.url).href;
 	const rootUrl = m.rootUrl ?? new URL('../build/root.tar.gz', import.meta.url).href;
+	device = m.hello?.device ?? {};
 	try {
 		port = m.transport === 'ws'
 			? openEther({ transport: 'ws', url: m.origin, grid: m.grid, hello: m.hello })
@@ -202,35 +202,34 @@ async function start(m) {
 	setInterval(postStats, STATSMS);
 	try {
 		setState('loading');
-		const [module, fs] = await Promise.all([
+		const [module, root] = await Promise.all([
 			loadKernel(wasmUrl),
-			m.role === 'first' ? loadRoot(rootUrl) : Promise.resolve(undefined),
+			m.role === 'first' ? fetchRoot(rootUrl) : Promise.resolve(undefined),
 		]);
-		// the machine key: the first node's nvram (#Z/nvram) from the grid's join key
-		const { machineNvram, checkBootConf } = await import('../host/rootimage.mjs');
+		const { runNode } = await import('../host/node.mjs');
 		const key = /^gridkey=(\S+)$/m.exec(m.conf)?.[1];
-		const nvram = fs && key && /^nvram=/m.test(m.conf) ? machineNvram({ key }) : undefined;
-		checkBootConf(m.conf, nvram);
-		let r;
-		for (;;) {
-			setState('booting');
-			t0 = performance.now();
-			kernel = await boot({
-				wasm: module,
-				conf: m.conf,
-				onConsole,
-				onPanic: () => {},
-				fs,
-				nvram,
-				ether: port ?? undefined,
-			});
-			if (state === 'booting') setState('running');
-			postStats();
-			r = await kernel.exited;
-			// reboot: boot again on the same tree and nvram (the tab's machine)
-			if (r.reason !== 'reboot') break;
-			note('the kernel rebooted; booting again');
-		}
+		if (!key) throw new Error('no join key in the boot configuration');
+		node = await runNode({
+			wasm: module, role: /** @type {any} */ (m.role), name: m.name, grid: m.grid, key,
+			confText: m.conf, port: port ?? undefined, root, device,
+			onConsole,
+			onState(s) {
+				if (s === 'booting') {
+					t0 = performance.now();
+					setState('booting');
+				} else if (s === 'running') {
+					setState('running');
+					postStats();
+				} else if (s === 'rebooting')
+					note('the kernel rebooted; booting again');
+			},
+			onAddress(ip) {
+				address = ip;
+				post({ t: 'address', ip });
+			},
+		});
+		if (m.role === 'first') note(`root image loaded; the grid's files written (${node.tree ? 'keys, ndb, dhcpd' : ''})`);
+		const r = await node.done;
 		drain();
 		if (r.reason === 'panic') setState('panicked', r.message);
 		else if (r.reason === 'trap') setState('trapped', r.message);
@@ -253,21 +252,22 @@ onmessage = (ev) => {
 		start(m);
 		break;
 	case 'input':
-		if (kernel && (typeof m.data === 'string' || m.data instanceof Uint8Array)) kernel.input(m.data);
+		if (node && (typeof m.data === 'string' || m.data instanceof Uint8Array)) node.input(m.data);
 		break;
 	case 'ack':
 		inflight = false;
 		schedule();
 		break;
 	case 'hello':
-		port?.setHello(m.hello ?? {});
+		device = m.hello?.device ?? device;
+		port?.setHello({ ...(m.hello ?? {}), device: { ...device, ...(address ? { ip: address } : {}) } });
 		break;
 	case 'visible':
 		port?.reconnect();
 		break;
 	case 'close':
 		port?.close();
-		kernel?.stop();
+		node?.stop();
 		break;
 	}
 };

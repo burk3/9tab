@@ -247,6 +247,8 @@ function openBc(hub, opts) {
 	/** @type {Map<string, { peer: Peer, seen: number }>} */
 	const table = new Map();
 	const self = () => /** @type {Peer} */ ({ id, mac: macToString(mac), ...hello, since });
+	/* the page announces {t:'bye', id} on '9back.grid.' + hub itself at pagehide, when this worker may already be gone */
+	p.id = id;
 	table.set(id, { peer: self(), seen: Infinity });
 	p.peers = [self()];
 	p._peersKey = JSON.stringify(p.peers);
