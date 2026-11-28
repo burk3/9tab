@@ -22,6 +22,7 @@ HOSTIMPORT(host_conf)	int	host_conf(u32int, u32int);
 /* IRQ word bits (hostirq) */
 enum {
 	IRQcons	= 1<<0,
+	IRQhost9p	= 1<<1,
 };
 extern u32int hostirqs;
 
@@ -65,6 +66,10 @@ extern void hostrandom(void*, ulong);
 /* uartwasm.c */
 extern void uartconsinit(void);
 extern void uartwasmintr(void);
+
+/* devhost9p.c, selftest9p.c */
+extern void host9pintr(void);
+extern void selftest9p(void);
 
 /* main.c */
 extern char *getconf(char *name);

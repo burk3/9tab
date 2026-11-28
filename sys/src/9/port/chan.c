@@ -1296,7 +1296,7 @@ Chan*
 namec(char *aname, int amode, int omode, ulong perm)
 {
 	int len, n, t, nomount;
-	Chan *c;
+	Chan *volatile c;	/* the waserror handler after the walk closes the current c */
 	Chan *volatile cnew;
 	Path *volatile path;
 	Elemlist e;

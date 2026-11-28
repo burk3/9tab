@@ -4,6 +4,8 @@
 // "Host interface" table of AGENTS.md).  No Node-only APIs: this file
 // runs unchanged in Node and in a browser Web Worker.
 
+import { host9pImports } from "./host9p.mjs";
+
 /**
  * @typedef {object} BootOptions
  * @property {ArrayBuffer|Uint8Array|Response|WebAssembly.Module} wasm  the kernel module
@@ -12,6 +14,7 @@
  * @property {(message: string) => void} [onPanic]  the kernel's panic message
  * @property {boolean} [jit]  run user code with kwemu's JIT tier; needs the
  *   kernel built with it (build/9back-jit.wasm); off by default
+ * @property {import("./host9p.mjs").FsServer} [fs]  the 9P file server behind #Z (an Fs9p)
  */
 
 /**
@@ -33,6 +36,7 @@
 import { createJitHost } from "./jit.mjs";
 
 const IRQ_CONS = 1 << 0;
+const IRQ_HOST9P = 1 << 1;
 const MAXEVENTS = 4096;
 /** Longest run of stack switches without returning to the host event loop, ms. */
 const YIELDMS = 20;
@@ -225,6 +229,14 @@ export async function boot(opts) {
 				u8().set(confBytes.subarray(0, Math.min(n, confBytes.length)), p >>> 0);
 				return confBytes.length;
 			},
+			...host9pImports(opts.fs, {
+				mem: u8,
+				raise() {
+					if (result) return;
+					irqword()[0] |= IRQ_HOST9P;
+					wakeIdle();
+				},
+			}),
 		},
 	};
 
