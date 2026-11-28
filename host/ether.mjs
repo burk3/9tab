@@ -1,30 +1,63 @@
 // SPDX-License-Identifier: MIT
 /**
- * Virtual ethernet hub.
+ * Ether ports: the host side of a node's virtual ethernet.
  *
- * `openEther({ hub })` joins the hub named `hub` over
- * `BroadcastChannel('9back.ether.' + hub)`: every port on that name in the
- * same origin (any tab or worker; in Node any thread of the process)
- * receives every frame any other port sends. It is a hub, not a switch:
- * no MAC filtering, no self-delivery. Frames are copied; frames outside
- * 14..1514 bytes (header .. header+MTU, no FCS) are dropped and counted.
+ * Every transport gives the same port:
+ *   { mac, send(frame) -> boolean, onframe, close(), closed, stats,
+ *     state, onstate, peers, onpeers, setHello(hello), reconnect(), unref() }
+ * Frames are 14..1514 bytes (header + MTU, no FCS); anything else is
+ * dropped and counted. `send` copies the frame (a view into wasm memory or
+ * a SharedArrayBuffer is fine) and returns false when the frame was
+ * dropped; `onframe` gets a Uint8Array it owns. Ethernet is lossy: no
+ * transport retransmits, IP above recovers.
  *
- * Delivery guarantees over BroadcastChannel: asynchronous (a later task in
- * each receiver), at most once, FIFO per sender (frames one port sends
- * reach each other port in the order sent), no ordering between different
- * senders, no flow control (a slow receiver's queue grows), and a port
- * only receives frames sent after it opened. A frame is lost if the
- * receiver closes, or its agent is busy past its own teardown.
+ * `peers` is the grid view, an array of
+ *   { id, mac: 'xx:xx:xx:xx:xx:xx', name, role, device, since }
+ * including this port's own entry (find it by `mac`); `onpeers(peers)`
+ * fires when it changes. `hello` ({ name, role, device }) is what this
+ * node tells the others about itself.
  *
- * `createLoopHub()` gives in-process ports with the same interface:
- * delivery is queued to a microtask (never re-entrant from send), in one
- * total order for all ports of that hub.
+ * Transports and their guarantees:
+ *
+ * - **BroadcastChannel** (`openEther({ hub: 'name' })`, the default):
+ *   frames go over `BroadcastChannel('9back.ether.' + hub)` to every other
+ *   port of that name in the same origin (tabs, workers; in Node every
+ *   thread of the process). A hub, not a switch: no MAC filtering, no
+ *   self-delivery. Delivery is asynchronous, at most once, FIFO per sender,
+ *   unordered between senders, without flow control, and only to ports
+ *   that were open when the frame was sent. Presence runs on a second
+ *   channel, `'9back.grid.' + hub`: each port announces its hello every
+ *   `presence.interval` (5 s) and when it changes, answers a newcomer's
+ *   announce at once, says bye on close, and forgets a peer not heard
+ *   from for `presence.expire` (15 s). `state` is 'open' until close().
+ *
+ * - **WebSocket** (`openEther({ transport: 'ws', url, grid })`): one
+ *   connection to the hub server's learning switch at
+ *   `<url>/ether/<grid>` (http/https URLs map to ws/wss). Frames are
+ *   switched by destination MAC (flooded when unknown, broadcast or
+ *   multicast; never echoed). Delivery is at most once and FIFO per
+ *   sender-receiver pair while the connection lasts; frames sent while
+ *   not connected, or while more than 1 MiB is queued on the socket, are
+ *   dropped and counted (txNotConnected, txCongested). `state` is
+ *   'connecting' (also while waiting to reconnect), 'open' or 'closed';
+ *   a lost connection is retried after 2 s, doubling to 30 s, reset by
+ *   a successful open; the hello is re-sent on every open. `peers` comes
+ *   from the hub (and is empty while disconnected). `reconnect()` retries
+ *   at once (call it when a page becomes visible again). close() sends
+ *   `{"t":"bye"}` first.
+ *
+ * - **Loop hub** (`createLoopHub()`, or `openEther({ hub: loopHub })`):
+ *   in-process ports for tests and several kernels in one thread;
+ *   delivery is queued to a microtask (never re-entrant from send), in one
+ *   total order for all ports of the hub; peers are kept exactly.
  *
  * @module ether
  */
 
 export const ETHER_MIN = 14;
 export const ETHER_MAX = 1514;
+/** Grid ids accepted by the hub server. */
+export const GRID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
  * @typedef {object} EtherStats
@@ -32,21 +65,33 @@ export const ETHER_MAX = 1514;
  * @property {number} txBytes
  * @property {number} rxFrames
  * @property {number} rxBytes
- * @property {number} txUndersize  frames shorter than 14 bytes not sent
- * @property {number} txOversize   frames longer than 1514 bytes not sent
- * @property {number} rxDropped    malformed or mis-sized frames received and dropped
+ * @property {number} txUndersize    frames shorter than 14 bytes not sent
+ * @property {number} txOversize     frames longer than 1514 bytes not sent
+ * @property {number} txNotConnected frames not sent because the transport was down
+ * @property {number} txCongested    frames not sent because too much was queued
+ * @property {number} rxDropped      malformed or mis-sized messages received and dropped
+ *
+ * @typedef {{ name?: string, role?: string, device?: object }} Hello
+ * @typedef {{ id: string, mac: string, name: string, role: string, device: object, since: number }} Peer
+ * @typedef {'connecting'|'open'|'closed'} PortState
  *
  * @typedef {object} EtherPort
  * @property {Uint8Array} mac
- * @property {((frame: Uint8Array) => void) | null} onframe  receives a frame the port owns
- * @property {(frame: Uint8Array) => boolean} send  false if dropped (size) or closed
+ * @property {((frame: Uint8Array) => void) | null} onframe
+ * @property {(frame: Uint8Array) => boolean} send
  * @property {() => void} close
  * @property {boolean} closed
  * @property {EtherStats} stats
- * @property {() => void} unref  let Node exit while the port is open (no-op elsewhere)
+ * @property {PortState} state
+ * @property {((state: PortState) => void) | null} onstate
+ * @property {Peer[]} peers
+ * @property {((peers: Peer[]) => void) | null} onpeers
+ * @property {(hello: Hello) => void} setHello  merge into this node's hello and publish it
+ * @property {() => void} reconnect  WebSocket: retry now; others: no-op
+ * @property {() => void} unref  let Node exit while the port is open (no-op in browsers)
  *
  * @typedef {object} LoopHub
- * @property {(opts?: { mac?: Uint8Array }) => EtherPort} open
+ * @property {(opts?: { mac?: Uint8Array, hello?: Hello }) => EtherPort} open
  * @property {() => void} close  close every port
  * @property {number} size  open ports
  */
@@ -59,6 +104,17 @@ export function randomMac() {
 	return m;
 }
 
+/** @param {Uint8Array} m */
+export function macToString(m) {
+	return Array.from(m, (b) => b.toString(16).padStart(2, '0')).join(':');
+}
+
+/** @param {string} s @returns {Uint8Array | null} */
+export function parseMac(s) {
+	if (typeof s !== 'string' || !/^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/.test(s)) return null;
+	return new Uint8Array(s.split(':').map((x) => parseInt(x, 16)));
+}
+
 /** @param {Uint8Array | undefined} mac */
 function checkMac(mac) {
 	if (mac === undefined) return randomMac();
@@ -66,15 +122,18 @@ function checkMac(mac) {
 	return mac.slice();
 }
 
-/** @returns {EtherStats} */
-function newStats() {
-	return { txFrames: 0, txBytes: 0, rxFrames: 0, rxBytes: 0, txUndersize: 0, txOversize: 0, rxDropped: 0 };
+function randomId() {
+	const b = new Uint8Array(6);
+	crypto.getRandomValues(b);
+	return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
-/**
- * Size check for send; counts drops.
- * @param {Uint8Array} frame @param {EtherStats} st
- */
+/** @returns {EtherStats} */
+function newStats() {
+	return { txFrames: 0, txBytes: 0, rxFrames: 0, rxBytes: 0, txUndersize: 0, txOversize: 0, txNotConnected: 0, txCongested: 0, rxDropped: 0 };
+}
+
+/** @param {Uint8Array} frame @param {EtherStats} st */
 function txOk(frame, st) {
 	if (!(frame instanceof Uint8Array)) throw new TypeError('frame must be a Uint8Array');
 	if (frame.length < ETHER_MIN) { st.txUndersize++; return false; }
@@ -82,64 +141,312 @@ function txOk(frame, st) {
 	return true;
 }
 
-/**
- * Copy of a frame in an ArrayBuffer of its own (also detaches it from a
- * wasm memory or SharedArrayBuffer).
- * @param {Uint8Array} f
- */
+/** @param {any} d */
+const frameOk = (d) => d instanceof Uint8Array && d.length >= ETHER_MIN && d.length <= ETHER_MAX;
+
+/** Copy of a frame in an ArrayBuffer of its own, unless it already is one. @param {Uint8Array} f */
 function own(f) {
 	if (f.byteOffset === 0 && f.byteLength === f.buffer.byteLength && f.buffer instanceof ArrayBuffer) return f;
 	return f.slice();
 }
 
 /**
- * Join a hub. `hub` is a name (BroadcastChannel transport) or a LoopHub.
- * @param {{ hub?: string | LoopHub, mac?: Uint8Array }} [opts]
+ * Sanitised hello fields.
+ * @param {any} h
+ * @returns {{ name: string, role: string, device: object }}
+ */
+function cleanHello(h) {
+	const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+	let device = h && typeof h.device === 'object' && h.device !== null && !Array.isArray(h.device) ? h.device : {};
+	try {
+		if (JSON.stringify(device).length > 1024) device = {};
+	} catch {
+		device = {};
+	}
+	return { name: str(h?.name, 64), role: str(h?.role, 16), device };
+}
+
+/* open times are strictly increasing within one JS realm (ties across tabs fall back to the id) */
+let lastSince = 0;
+const nextSince = () => (lastSince = Math.max(Date.now(), lastSince + 1));
+
+/** @param {Peer[]} a */
+const sortPeers = (a) => a.sort((x, y) => x.since - y.since || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+
+/**
+ * The parts every port shares.
+ * @param {Uint8Array} mac
+ * @param {PortState} state
+ */
+function basePort(mac, state) {
+	/** @type {any} */
+	const p = {
+		mac,
+		onframe: null,
+		stats: newStats(),
+		state,
+		onstate: null,
+		/** @type {Peer[]} */
+		peers: [],
+		onpeers: null,
+		_peersKey: '[]',
+		/** @param {PortState} s */
+		_setState(s) {
+			if (p.state === s) return;
+			p.state = s;
+			p.onstate?.(s);
+		},
+		/** @param {Peer[]} list */
+		_setPeers(list) {
+			const key = JSON.stringify(list);
+			if (key === p._peersKey) return;
+			p._peersKey = key;
+			p.peers = list;
+			p.onpeers?.(list);
+		},
+		/** @param {Uint8Array} d */
+		_deliver(d) {
+			p.stats.rxFrames++;
+			p.stats.rxBytes += d.length;
+			p.onframe?.(d);
+		},
+		reconnect() {},
+		unref() {},
+	};
+	return p;
+}
+
+/**
+ * Open a port.
+ * @param {{ transport?: 'bc'|'ws', hub?: string | LoopHub, url?: string, grid?: string, mac?: Uint8Array,
+ *   hello?: Hello, presence?: false | { interval?: number, expire?: number },
+ *   backoff?: { min?: number, max?: number } }} [opts]
  * @returns {EtherPort}
  */
 export function openEther(opts = {}) {
+	if (opts.transport === 'ws') return openWs(opts);
+	if (opts.transport !== undefined && opts.transport !== 'bc') throw new TypeError(`unknown transport ${opts.transport}`);
 	const hub = opts.hub ?? 'default';
-	if (typeof hub === 'object' && hub && typeof hub.open === 'function') return hub.open({ mac: opts.mac });
+	if (typeof hub === 'object' && hub && typeof hub.open === 'function') return hub.open({ mac: opts.mac, hello: opts.hello });
+	return openBc(String(hub), opts);
+}
+
+/**
+ * @param {string} hub
+ * @param {{ mac?: Uint8Array, hello?: Hello, presence?: false | { interval?: number, expire?: number } }} opts
+ * @returns {EtherPort}
+ */
+function openBc(hub, opts) {
 	const mac = checkMac(opts.mac);
-	const bc = new BroadcastChannel('9back.ether.' + String(hub));
-	const stats = newStats();
+	const bc = new BroadcastChannel('9back.ether.' + hub);
+	const p = basePort(mac, 'open');
+	const stats = p.stats;
 	let closed = false;
-	/** @type {EtherPort} */
-	const port = {
-		mac,
-		onframe: null,
-		stats,
-		get closed() { return closed; },
-		send(frame) {
-			if (!txOk(frame, stats) || closed) return false;
-			bc.postMessage(own(frame));	/* structured clone copies synchronously */
-			stats.txFrames++;
-			stats.txBytes += frame.length;
-			return true;
-		},
-		close() {
-			if (closed) return;
-			closed = true;
-			bc.close();
-		},
-		unref() {
-			const u = /** @type {any} */ (bc).unref;
-			if (typeof u === 'function') u.call(bc);
-		},
+	let hello = cleanHello(opts.hello ?? {});
+	const id = randomId(), since = nextSince();
+	/** @type {Map<string, { peer: Peer, seen: number }>} */
+	const table = new Map();
+	const self = () => /** @type {Peer} */ ({ id, mac: macToString(mac), ...hello, since });
+	table.set(id, { peer: self(), seen: Infinity });
+	p.peers = [self()];
+	p._peersKey = JSON.stringify(p.peers);
+	const publish = () => p._setPeers(sortPeers([...table.values()].map((e) => e.peer)));
+
+	/** @type {BroadcastChannel | null} */
+	let pres = null;
+	/** @type {any} */
+	let timer = null;
+	if (opts.presence !== false) {
+		const interval = opts.presence?.interval ?? 5000, expire = opts.presence?.expire ?? 15000;
+		pres = new BroadcastChannel('9back.grid.' + hub);
+		const announce = () => pres?.postMessage({ t: 'hello', ...self() });
+		p._announce = announce;
+		pres.onmessage = (ev) => {
+			const m = ev.data;
+			if (closed || !m || typeof m !== 'object' || typeof m.id !== 'string' || m.id === id || m.id.length > 32) return;
+			if (m.t === 'bye') {
+				if (table.delete(m.id)) publish();
+			} else if (m.t === 'hello' && parseMac(m.mac)) {
+				const known = table.has(m.id);
+				const peer = { id: m.id, mac: m.mac.toLowerCase(), ...cleanHello(m), since: Number(m.since) || Date.now() };
+				table.set(m.id, { peer, seen: Date.now() });
+				if (!known) announce();
+				publish();
+			}
+		};
+		timer = setInterval(() => {
+			const now = Date.now();
+			let changed = false;
+			for (const [k, e] of table) if (now - e.seen > expire) { table.delete(k); changed = true; }
+			if (changed) publish();
+			announce();
+		}, interval);
+		announce();
+	}
+
+	p.send = (frame) => {
+		if (!txOk(frame, stats) || closed) return false;
+		bc.postMessage(own(frame));	/* structured clone copies synchronously */
+		stats.txFrames++;
+		stats.txBytes += frame.length;
+		return true;
 	};
-	bc.onmessage = (ev) => {
-		const d = ev.data;
+	p.setHello = (h) => {
+		hello = cleanHello({ ...hello, ...h });
+		table.set(id, { peer: self(), seen: Infinity });
+		publish();
+		p._announce?.();
+	};
+	p.close = () => {
 		if (closed) return;
-		if (!(d instanceof Uint8Array) || d.length < ETHER_MIN || d.length > ETHER_MAX) {
-			stats.rxDropped++;
-			return;
+		closed = true;
+		bc.close();
+		if (pres) {
+			pres.postMessage({ t: 'bye', id });
+			pres.close();
 		}
-		stats.rxFrames++;
-		stats.rxBytes += d.length;
-		port.onframe?.(d);
+		if (timer) clearInterval(timer);
+		p._setState('closed');
+	};
+	p.unref = () => {
+		for (const c of [bc, pres]) {
+			const u = /** @type {any} */ (c)?.unref;
+			if (typeof u === 'function') u.call(c);
+		}
+		timer?.unref?.();
+	};
+	Object.defineProperty(p, 'closed', { get: () => closed, enumerable: true });
+	bc.onmessage = (ev) => {
+		if (closed) return;
+		if (!frameOk(ev.data)) { stats.rxDropped++; return; }
+		p._deliver(ev.data);
 	};
 	bc.onmessageerror = () => { stats.rxDropped++; };
-	return port;
+	return p;
+}
+
+/**
+ * @param {{ url?: string, grid?: string, mac?: Uint8Array, hello?: Hello, backoff?: { min?: number, max?: number },
+ *   maxBuffered?: number }} opts
+ * @returns {EtherPort}
+ */
+function openWs(opts) {
+	const grid = opts.grid;
+	if (typeof grid !== 'string' || !GRID_RE.test(grid)) throw new TypeError('grid must match ' + GRID_RE);
+	const base = opts.url ?? /** @type {any} */ (globalThis).location?.origin;
+	if (!base) throw new TypeError('url of the hub server required');
+	const u = new URL(base);
+	if (u.protocol === 'http:') u.protocol = 'ws:';
+	else if (u.protocol === 'https:') u.protocol = 'wss:';
+	u.pathname = u.pathname.replace(/\/+$/, '') + '/ether/' + grid;
+	u.search = '';
+	u.hash = '';
+	const href = u.href;
+	const mac = checkMac(opts.mac);
+	const minDelay = opts.backoff?.min ?? 2000, maxDelay = opts.backoff?.max ?? 30000;
+	const maxBuffered = opts.maxBuffered ?? (1 << 20);
+	const p = basePort(mac, 'connecting');
+	const stats = p.stats;
+	let hello = cleanHello(opts.hello ?? {});
+	let closed = false, delay = minDelay, unrefd = false;
+	/** @type {WebSocket | null} */
+	let ws = null;
+	/** @type {any} */
+	let timer = null;
+
+	const sendHello = () => {
+		if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'hello', mac: macToString(mac), ...hello }));
+	};
+	const connect = () => {
+		timer = null;
+		if (closed) return;
+		p._setState('connecting');
+		let s;
+		try {
+			s = new WebSocket(href);
+		} catch {
+			schedule();
+			return;
+		}
+		ws = s;
+		s.binaryType = 'arraybuffer';
+		s.onopen = () => {
+			if (ws !== s) return;
+			delay = minDelay;
+			p._setState('open');
+			sendHello();
+		};
+		s.onmessage = (ev) => {
+			if (ws !== s || closed) return;
+			const d = ev.data;
+			if (typeof d === 'string') {
+				let m;
+				try { m = JSON.parse(d); } catch { stats.rxDropped++; return; }
+				if (m && m.t === 'peers' && Array.isArray(m.peers)) p._setPeers(m.peers);
+				return;
+			}
+			if (!(d instanceof ArrayBuffer)) { stats.rxDropped++; return; }
+			const f = new Uint8Array(d);
+			if (!frameOk(f)) { stats.rxDropped++; return; }
+			p._deliver(f);
+		};
+		s.onerror = () => {};
+		s.onclose = () => {
+			if (ws !== s) return;
+			ws = null;
+			if (closed) return;
+			p._setPeers([]);
+			schedule();
+		};
+	};
+	const schedule = () => {
+		p._setState('connecting');
+		timer = setTimeout(connect, delay);
+		if (unrefd) timer?.unref?.();
+		delay = Math.min(delay * 2, maxDelay);
+	};
+
+	p.send = (frame) => {
+		if (!txOk(frame, stats) || closed) return false;
+		if (!ws || ws.readyState !== 1) { stats.txNotConnected++; return false; }
+		if (ws.bufferedAmount > maxBuffered) { stats.txCongested++; return false; }
+		ws.send(frame.slice());
+		stats.txFrames++;
+		stats.txBytes += frame.length;
+		return true;
+	};
+	p.setHello = (h) => {
+		hello = cleanHello({ ...hello, ...h });
+		sendHello();
+	};
+	p.reconnect = () => {
+		if (closed || ws) return;
+		if (timer) clearTimeout(timer);
+		delay = minDelay;
+		connect();
+	};
+	p.close = () => {
+		if (closed) return;
+		closed = true;
+		if (timer) clearTimeout(timer);
+		timer = null;
+		const s = ws;
+		ws = null;
+		if (s) {
+			if (s.readyState === 1) {
+				try { s.send('{"t":"bye"}'); } catch { /* closing anyway */ }
+			}
+			try { s.close(1000); } catch { /* already closing */ }
+		}
+		p._setState('closed');
+	};
+	p.unref = () => {
+		unrefd = true;
+		timer?.unref?.();
+	};
+	Object.defineProperty(p, 'closed', { get: () => closed, enumerable: true });
+	connect();
+	return p;
 }
 
 /**
@@ -147,46 +454,58 @@ export function openEther(opts = {}) {
  * @returns {LoopHub}
  */
 export function createLoopHub() {
-	/** @type {Set<EtherPort>} */
+	/** @type {Set<any>} */
 	const ports = new Set();
+	let nextId = 0, notify = false;
+	const peers = () => sortPeers([...ports].map((q) => q._peer()));
+	const publish = () => {
+		if (notify) return;
+		notify = true;
+		queueMicrotask(() => {
+			notify = false;
+			const list = peers();
+			for (const q of ports) q._setPeers(list.map((x) => ({ ...x })));
+		});
+	};
 	return {
 		get size() { return ports.size; },
-		close() { for (const p of [...ports]) p.close(); },
+		close() { for (const q of [...ports]) q.close(); },
 		open(o = {}) {
 			const mac = checkMac(o.mac);
-			const stats = newStats();
+			const p = basePort(mac, 'open');
+			const stats = p.stats;
 			let closed = false;
-			/** @type {EtherPort} */
-			const port = {
-				mac,
-				onframe: null,
-				stats,
-				get closed() { return closed; },
-				send(frame) {
-					if (!txOk(frame, stats) || closed) return false;
-					stats.txFrames++;
-					stats.txBytes += frame.length;
-					for (const p of ports) {
-						if (p === port) continue;
-						const copy = frame.slice();
-						queueMicrotask(() => {
-							if (p.closed) return;
-							p.stats.rxFrames++;
-							p.stats.rxBytes += copy.length;
-							p.onframe?.(copy);
-						});
-					}
-					return true;
-				},
-				close() {
-					if (closed) return;
-					closed = true;
-					ports.delete(port);
-				},
-				unref() {},
+			let hello = cleanHello(o.hello ?? {});
+			const id = 'loop' + nextId++, since = nextSince();
+			p._peer = () => ({ id, mac: macToString(mac), ...hello, since });
+			p.send = (frame) => {
+				if (!txOk(frame, stats) || closed) return false;
+				stats.txFrames++;
+				stats.txBytes += frame.length;
+				for (const q of ports) {
+					if (q === p) continue;
+					const copy = frame.slice();
+					queueMicrotask(() => { if (!q.closed) q._deliver(copy); });
+				}
+				return true;
 			};
-			ports.add(port);
-			return port;
+			p.setHello = (h) => {
+				hello = cleanHello({ ...hello, ...h });
+				publish();
+			};
+			p.close = () => {
+				if (closed) return;
+				closed = true;
+				ports.delete(p);
+				p._setState('closed');
+				publish();
+			};
+			Object.defineProperty(p, 'closed', { get: () => closed, enumerable: true });
+			ports.add(p);
+			p.peers = peers();
+			p._peersKey = JSON.stringify(p.peers);
+			publish();
+			return p;
 		},
 	};
 }

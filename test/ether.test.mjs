@@ -2,8 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
+import net from 'node:net';
 
-import { openEther, createLoopHub, randomMac, ETHER_MIN, ETHER_MAX } from '../host/ether.mjs';
+import { openEther, createLoopHub, randomMac, macToString, parseMac, ETHER_MIN, ETHER_MAX } from '../host/ether.mjs';
 
 let hubseq = 0;
 const uniqueHub = () => `test-${process.pid}-${Date.now()}-${hubseq++}`;
@@ -21,7 +22,22 @@ function frame(dst, src, kind, seq, len = 64) {
 const BCAST = new Uint8Array([0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
 
 /** Resolve when cond() is true (checked on every frame and on a timer). */
-function until(cond, ms = 5000) {
+/** Open a port that is closed when the test ends, also on failure. */
+function openE(t, opts) {
+	const p = openEther(opts);
+	t.after(() => p.close());
+	return p;
+}
+
+/** A raw BroadcastChannel closed when the test ends. */
+function rawBc(t, name) {
+	const c = new BroadcastChannel(name);
+	t.after(() => c.close());
+	return c;
+}
+
+/** Poll for a condition; generous deadline because test machines are often loaded. */
+function until(cond, ms = 10000) {
 	return new Promise((resolve, reject) => {
 		const t0 = Date.now();
 		const tick = () => {
@@ -33,7 +49,7 @@ function until(cond, ms = 5000) {
 	});
 }
 
-test('MAC generation', () => {
+test('MAC generation', (t) => {
 	const seen = new Set();
 	for (let i = 0; i < 200; i++) {
 		const m = randomMac();
@@ -51,14 +67,14 @@ test('MAC generation', () => {
 	assert.equal(p.mac[5], 1, 'the given MAC is copied');
 	assert.throws(() => hub.open({ mac: new Uint8Array(5) }), TypeError);
 	assert.throws(() => openEther({ hub: uniqueHub(), mac: [1, 2, 3, 4, 5, 6] }), TypeError);
-	const q = openEther({ hub: uniqueHub() });
+	const q = openE(t, { hub: uniqueHub() });
 	assert.equal(q.mac[0] & 3, 2);
 	q.close();
 });
 
-test('BroadcastChannel hub: two and three ports in one thread', async () => {
+test('BroadcastChannel hub: two and three ports in one thread', async (t) => {
 	const hub = uniqueHub();
-	const a = openEther({ hub }), b = openEther({ hub }), c = openEther({ hub });
+	const a = openE(t, { hub }), b = openE(t, { hub }), c = openE(t, { hub });
 	const got = { a: [], b: [], c: [] };
 	a.onframe = (f) => got.a.push(f);
 	b.onframe = (f) => got.b.push(f);
@@ -87,7 +103,7 @@ test('BroadcastChannel hub: two and three ports in one thread', async () => {
 	assert.equal(c.stats.rxFrames, 21);
 
 	/* other hub names are separate */
-	const other = openEther({ hub: hub + '-other' });
+	const other = openE(t, { hub: hub + '-other' });
 	let leaked = 0;
 	other.onframe = () => leaked++;
 	a.send(frame(BCAST, a.mac, 1, 1));
@@ -108,8 +124,8 @@ test('BroadcastChannel hub: two and three ports in one thread', async () => {
 	a.close(); b.close(); other.close();
 });
 
-test('size limits: 14..1514 bytes', async () => {
-	for (const mk of [() => { const h = uniqueHub(); return [openEther({ hub: h }), openEther({ hub: h })]; },
+test('size limits: 14..1514 bytes', async (t) => {
+	for (const mk of [() => { const h = uniqueHub(); return [openE(t, { hub: h }), openE(t, { hub: h })]; },
 		() => { const h = createLoopHub(); return [h.open(), h.open()]; }]) {
 		const [a, b] = mk();
 		const got = [];
@@ -130,10 +146,10 @@ test('size limits: 14..1514 bytes', async () => {
 	}
 });
 
-test('a mis-sized or foreign message on the channel is dropped and counted', async () => {
+test('a mis-sized or foreign message on the channel is dropped and counted', async (t) => {
 	const hub = uniqueHub();
-	const a = openEther({ hub });
-	const raw = new BroadcastChannel('9back.ether.' + hub);
+	const a = openE(t, { hub });
+	const raw = rawBc(t, '9back.ether.' + hub);
 	let n = 0;
 	a.onframe = () => n++;
 	raw.postMessage(new Uint8Array(2000));
@@ -144,7 +160,7 @@ test('a mis-sized or foreign message on the channel is dropped and counted', asy
 	a.close();
 });
 
-test('across worker_threads workers', async () => {
+test('across worker_threads workers', async (t) => {
 	const hub = uniqueHub();
 	const url = new URL('./helpers/etherworker.mjs', import.meta.url);
 	const workers = [new Worker(url, { workerData: { hub } }), new Worker(url, { workerData: { hub } })];
@@ -153,7 +169,7 @@ test('across worker_threads workers', async () => {
 			w.once('message', (m) => resolve(m.mac));
 			w.once('error', reject);
 		})));
-		const a = openEther({ hub });
+		const a = openE(t, { hub });
 		const pongs = [];
 		a.onframe = (f) => pongs.push([[...f.subarray(6, 12)].join(','), f[15]]);
 		const N = 50;
@@ -185,7 +201,7 @@ test('across worker_threads workers', async () => {
 	}
 });
 
-test('loop hub: microtask delivery, total order, no re-entrancy, close', async () => {
+test('loop hub: microtask delivery, total order, no re-entrancy, close', async (t) => {
 	const hub = createLoopHub();
 	const a = hub.open(), b = hub.open(), c = hub.open();
 	assert.equal(hub.size, 3);
@@ -218,8 +234,8 @@ test('loop hub: microtask delivery, total order, no re-entrancy, close', async (
 	await new Promise((r) => setTimeout(r, 0));
 	assert.equal(log.filter((x) => x[1] === 4).length, 0);
 	/* openEther accepts a loop hub */
-	const d = openEther({ hub });
-	const e = openEther({ hub });
+	const d = openE(t, { hub });
+	const e = openE(t, { hub });
 	let got = 0;
 	e.onframe = () => got++;
 	d.send(frame(BCAST, d.mac, 1, 1));
@@ -228,4 +244,106 @@ test('loop hub: microtask delivery, total order, no re-entrancy, close', async (
 	hub.close();
 	assert.equal(hub.size, 0);
 	assert.equal(d.closed, true);
+});
+
+test('BroadcastChannel presence: peers, hello, newcomer answered at once, bye', async (t) => {
+	const hub = uniqueHub();
+	/* periodic announces far away: only the immediate answers can fill the view */
+	const presence = { interval: 60000, expire: 120000 };
+	const a = openE(t, { hub, hello: { name: 'alpha', role: 'cpu', device: { kind: 'laptop' } }, presence });
+	assert.equal(a.state, 'open');
+	assert.equal(a.peers.length, 1);
+	assert.equal(a.peers[0].mac, macToString(a.mac));
+	assert.equal(a.peers[0].name, 'alpha');
+	const b = openE(t, { hub, hello: { name: 'beta', role: 'term' }, presence });
+	const seen = [];
+	b.onpeers = (p) => seen.push(p.map((x) => x.name));
+	await until(() => a.peers.length === 2 && b.peers.length === 2);
+	/* sorted by since, ties (same millisecond) by id: compare as a set */
+	assert.deepEqual(b.peers.map((x) => x.name).sort(), ['alpha', 'beta']);
+	const alpha = b.peers.find((x) => x.name === 'alpha');
+	assert.deepEqual(alpha.device, { kind: 'laptop' });
+	assert.equal(alpha.role, 'cpu');
+	assert.equal(alpha.mac, macToString(a.mac));
+	b.setHello({ name: 'beta2', device: { kind: 'phone' } });
+	assert.equal(b.peers.find((x) => x.mac === macToString(b.mac)).name, 'beta2', 'own entry updates at once');
+	await until(() => a.peers.some((x) => x.name === 'beta2' && x.device.kind === 'phone'));
+	/* bye on close */
+	const states = [];
+	b.onstate = (s) => states.push(s);
+	b.close();
+	assert.deepEqual(states, ['closed']);
+	await until(() => a.peers.length === 1);
+	assert.ok(seen.length >= 2);
+});
+
+test('BroadcastChannel presence: a peer that vanishes without a bye expires', async (t) => {
+	const hub = uniqueHub();
+	const e = openE(t, { hub, presence: { interval: 50, expire: 300 } });
+	const raw = rawBc(t, '9back.grid.' + hub);
+	raw.postMessage({ t: 'hello', id: 'ghost', mac: '02:aa:bb:cc:dd:ee', name: 'ghost', role: 'term', device: {}, since: 1 });
+	raw.postMessage({ t: 'hello', id: 'bad', mac: 'not a mac' });
+	await until(() => e.peers.length === 2);
+	assert.equal(e.peers[0].name, 'ghost', 'sorted by since');
+	await until(() => e.peers.length === 1);
+	assert.equal(e.peers[0].mac, macToString(e.mac));
+});
+
+test('BroadcastChannel presence can be turned off', async (t) => {
+	const hub = uniqueHub();
+	const a = openE(t, { hub, presence: false }), b = openE(t, { hub, presence: false });
+	await new Promise((r) => setTimeout(r, 30));
+	assert.equal(a.peers.length, 1);
+	a.close();
+	b.close();
+});
+
+test('loop hub: state, peers and setHello', async (t) => {
+	const hub = createLoopHub();
+	const a = hub.open({ hello: { name: 'a' } });
+	const b = openE(t, { hub, hello: { name: 'b', role: 'cpu' } });
+	await null;
+	assert.deepEqual(a.peers.map((p) => p.name), ['a', 'b']);
+	assert.deepEqual(b.peers.map((p) => p.role), ['', 'cpu']);
+	let fired = 0;
+	a.onpeers = () => fired++;
+	b.setHello({ name: 'bee' });
+	await null;
+	assert.equal(fired, 1);
+	assert.equal(a.peers[1].name, 'bee');
+	b.close();
+	assert.equal(b.state, 'closed');
+	await null;
+	assert.equal(a.peers.length, 1);
+	a.reconnect();
+	a.unref();
+	hub.close();
+});
+
+test('WebSocket transport: argument checks and dropping while not connected', async (t) => {
+	assert.throws(() => openEther({ transport: 'ws', url: 'http://127.0.0.1:1', grid: 'bad id' }), TypeError);
+	assert.throws(() => openEther({ transport: 'ws', grid: 'g' }), /url/);
+	assert.throws(() => openEther({ transport: 'carrier-pigeon' }), TypeError);
+	/* nothing listens on a port that was just free: the port keeps trying and drops frames meanwhile */
+	const free = await new Promise((res) => {
+		const srv = net.createServer().listen(0, '127.0.0.1', () => { const n = srv.address().port; srv.close(() => res(n)); });
+	});
+	const p = openE(t, { transport: 'ws', url: `http://127.0.0.1:${free}/`, grid: 'g', backoff: { min: 20, max: 40 } });
+	assert.equal(p.state, 'connecting');
+	assert.equal(p.send(new Uint8Array(60)), false);
+	assert.equal(p.stats.txNotConnected, 1);
+	assert.equal(p.send(new Uint8Array(4)), false);
+	assert.equal(p.stats.txUndersize, 1);
+	await new Promise((r) => setTimeout(r, 120));
+	assert.equal(p.state, 'connecting');
+	p.close();
+	assert.equal(p.state, 'closed');
+	assert.equal(p.closed, true);
+});
+
+test('MAC string helpers', (t) => {
+	assert.equal(macToString(new Uint8Array([2, 0xab, 0, 1, 0x10, 0xff])), '02:ab:00:01:10:ff');
+	assert.deepEqual(parseMac('02:AB:00:01:10:ff'), new Uint8Array([2, 0xab, 0, 1, 0x10, 0xff]));
+	assert.equal(parseMac('02:ab:00:01:10'), null);
+	assert.equal(parseMac(7), null);
 });
