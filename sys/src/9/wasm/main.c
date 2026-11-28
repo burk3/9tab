@@ -229,6 +229,7 @@ kmain(void)
 	confinit();
 	xinit();
 	printinit();
+	screeninit();
 	print("\nPlan 9\n");
 	trapinit();
 	clockinit();

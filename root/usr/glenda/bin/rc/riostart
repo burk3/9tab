@@ -1,0 +1,9 @@
+#!/bin/rc
+# 9back: every window through wctl, one after the other, so that the
+# shell's window, made last, has the focus (9front's stats window is
+# made asynchronously and could take it)
+window -r 0 0 161 117 stats -lmisce
+window -miny 130
+
+# run a system shell on the serial console
+~ $#console 0 || window -scroll console

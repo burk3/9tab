@@ -4,11 +4,14 @@
  * fragment), the node view (index.html or join.html with a grid), and the
  * good-tab behaviour around it. One node per tab, run by
  * web/node-worker.mjs. All state is in the URL fragment (host/gridconf.mjs).
+ * A terminal has a screen (web/screen.mjs) and runs rio, unless the
+ * fragment says screen=0; its console text is then a log behind a toggle.
  */
 
 import {
-	newGrid, parseFragment, toFragment, joinUrl, defaultName, describeDevice, deviceSummary, nodeConf, JOIN_ROLES,
+	newGrid, parseFragment, toFragment, joinUrl, defaultName, describeDevice, deviceSummary, nodeConf, JOIN_ROLES, wantsScreen,
 } from '../host/gridconf.mjs';
+import { screenView } from './screen.mjs';
 import { encodeQR, qrToSvg } from '../host/qr.mjs';
 import { checkSupport, renderSupport } from './support.mjs';
 import { Console } from './console.mjs';
@@ -93,7 +96,7 @@ async function landing(f) {
 	app.replaceChildren(view);
 	start.addEventListener('click', () => {
 		const { grid, key } = newGrid();
-		const p = { grid, key, role: 'first', name: defaultName('first'), conf: f.conf, jit: f.jit };
+		const p = { grid, key, role: 'first', name: defaultName('first'), conf: f.conf, jit: f.jit, screen: f.screen };
 		history.replaceState(null, '', '#' + toFragment(p));
 		current = location.hash;
 		runNode(p, true);
@@ -125,7 +128,7 @@ function joinProblem(text) {
 // ---- the node ----
 
 /**
- * @param {{ grid: string, key: string, role: string, name: string, conf: string, jit?: boolean }} p
+ * @param {{ grid: string, key: string, role: string, name: string, conf: string, jit?: boolean, screen?: boolean }} p
  * @param {boolean} fresh  this tab just created the grid
  */
 async function runNode(p, fresh) {
@@ -138,7 +141,9 @@ async function runNode(p, fresh) {
 			h('section', { class: 'body' }, renderSupport(rep))));
 		return;
 	}
-	const ui = nodeView(p, hub, fresh);
+	const graphical = wantsScreen(p);
+	const scr = graphical ? screenView() : null;
+	const ui = nodeView(p, hub, fresh, scr);
 	app.replaceChildren(ui.root);
 	const cons = new Console(ui.consoleEl, { onInput: (d) => worker.postMessage({ t: 'input', data: d }) });
 	const device = describeDevice();
@@ -152,6 +157,10 @@ async function runNode(p, fresh) {
 	worker.onmessage = (ev) => {
 		const m = ev.data;
 		switch (m.t) {
+		case 'cursor':
+		case 'blit':
+			scr?.message(m);
+			break;
 		case 'cons':
 			if (m.dropped) cons.note(`[${m.dropped} bytes of console output dropped]`);
 			cons.write(m.data, () => worker.postMessage({ t: 'ack' }));
@@ -187,14 +196,18 @@ async function runNode(p, fresh) {
 			break;
 		}
 	};
+	/* the screen's size is its box's now, fixed for the life of the kernel */
+	const screen = scr ? scr.attach((m, t) => worker.postMessage(m, t ?? [])) : undefined;
 	worker.postMessage({
 		t: 'start', role: p.role, name: p.name, grid: p.grid,
-		conf: nodeConf({ role: p.role, name: p.name, grid: p.grid, key: p.key, conf: p.conf }),
+		conf: nodeConf({ role: p.role, name: p.name, grid: p.grid, key: p.key, conf: p.conf, screen: graphical }),
 		transport: hub ? 'ws' : 'bc', origin: location.origin, jit: p.jit !== false,
 		hello: { name: p.name, role: p.role, device },
-	});
+		screen,
+	}, screen?.canvas ? [screen.canvas] : []);
 	cons.note(`9back: node ${p.name} (${ROLE_LABEL[p.role]}) in grid ${shortGrid(p.grid)}, `
-		+ (hub ? 'over the hub server' : 'this browser only (no hub server)'));
+		+ (hub ? 'over the hub server' : 'this browser only (no hub server)')
+		+ (screen ? `; screen ${screen.width}×${screen.height}` : ''));
 	ui.setNet(hub, 'connecting');
 
 	/** @param {string} s @param {string} [msg] */
@@ -208,7 +221,11 @@ async function runNode(p, fresh) {
 		}[s] ?? s;
 		ui.kstate.textContent = 'kernel ' + text + (msg ? ': ' + msg : '');
 		ui.kstate.dataset.state = s;
-		if (s === 'panicked' || s === 'trapped' || s === 'failed') cons.note(`9back: kernel ${text}${msg ? ': ' + msg : ''}`);
+		if (s === 'panicked' || s === 'trapped' || s === 'failed') {
+			cons.note(`9back: kernel ${text}${msg ? ': ' + msg : ''}`);
+			/* nothing on the screen says why: show the log */
+			if (scr) ui.showLog(true);
+		}
 		renderStatus();
 	}
 
@@ -269,7 +286,8 @@ async function runNode(p, fresh) {
 			e.returnValue = '';
 		});
 	}
-	cons.focus();
+	if (scr) scr.focus();
+	else cons.focus();
 }
 
 /**
@@ -277,9 +295,41 @@ async function runNode(p, fresh) {
  * @param {{ grid: string, key: string, role: string, name: string }} p
  * @param {boolean} hub
  * @param {boolean} fresh
+ * @param {import('./screen.mjs').ScreenView|null} scr  a terminal's screen
  */
-function nodeView(p, hub, fresh) {
-	const consoleEl = h('section', { 'aria-label': 'Console' });
+function nodeView(p, hub, fresh, scr) {
+	const consoleEl = h('section', { 'aria-label': scr ? 'Kernel log' : 'Console' });
+	/* a screen: the canvas, with the console as a log behind a toggle */
+	const logBtn = h('button', { type: 'button', class: 'logtoggle', 'aria-pressed': 'false', onclick: () => showLog(consoleEl.hidden) }, 'log');
+	const kbdBtn = h('button', { type: 'button', class: 'kbd', title: 'Bring up the keyboard', onclick: () => scr?.keyboard() }, 'keyboard');
+	const fullBtn = h('button', { type: 'button', title: 'Full screen; the page then takes keys such as Ctrl-W where the browser allows', onclick: full }, 'full screen');
+	const screenBar = scr ? h('div', { class: 'screenbar', role: 'toolbar', 'aria-label': 'Screen' }, logBtn, kbdBtn, fullBtn) : null;
+	if (scr) {
+		consoleEl.hidden = true;
+		consoleEl.classList.add('log');
+	}
+	/** @param {boolean} on */
+	function showLog(on) {
+		if (!scr) return;
+		consoleEl.hidden = !on;
+		scr.root.hidden = on;
+		logBtn.setAttribute('aria-pressed', String(on));
+		logBtn.textContent = on ? 'screen' : 'log';
+		if (!on) scr.focus();
+	}
+	async function full() {
+		const el = scr?.root;
+		if (!el) return;
+		try {
+			if (document.fullscreenElement) await document.exitFullscreen();
+			else {
+				await el.requestFullscreen({ navigationUI: 'hide' });
+				/* Chromium: keys like Ctrl-W reach the page while fullscreen */
+				await /** @type {any} */ (navigator).keyboard?.lock?.();
+				scr?.focus();
+			}
+		} catch { /* not allowed here */ }
+	}
 	const kstate = h('span', { class: 'kstate', role: 'status', 'aria-live': 'polite', 'data-state': 'loading' }, 'kernel loading');
 	const counters = h('span', { class: 'counters' });
 	const net = h('span', { class: 'net' });
@@ -345,7 +395,7 @@ function nodeView(p, hub, fresh) {
 		h('div', { class: 'pbody' }, h('p', { class: 'transport' }, net), gridWarn, peerList));
 
 	const main = h('main', { class: 'node' + (fresh ? ' fresh' : '') },
-		h('div', { class: 'cpane' }, consoleEl, h('div', { class: 'status' }, kstate, counters)),
+		h('div', { class: 'cpane' + (scr ? ' graphical' : '') }, screenBar, scr?.root, consoleEl, h('div', { class: 'status' }, kstate, counters)),
 		h('aside', { class: 'side', 'aria-label': 'Grid' }, joinPanel, gridPanel));
 	joinPanel.querySelector('summary')?.addEventListener('click', () => main.classList.remove('fresh'));
 
@@ -358,7 +408,7 @@ function nodeView(p, hub, fresh) {
 		main);
 
 	return {
-		root, consoleEl, kstate, counters,
+		root, consoleEl, kstate, counters, showLog,
 		/** @param {boolean} hubbed @param {string} state */
 		setNet(hubbed, state) {
 			net.textContent = (hubbed ? 'hub server' : 'this browser only (BroadcastChannel)') + ' · '
@@ -409,7 +459,7 @@ if (page === 'join') {
 	else {
 		const role = f.role && JOIN_ROLES.includes(f.role) ? f.role : 'term';
 		const name = f.name ?? defaultName(role);
-		const p = { grid: f.grid, key: f.key, role, name, conf: f.conf, jit: f.jit };
+		const p = { grid: f.grid, key: f.key, role, name, conf: f.conf, jit: f.jit, screen: f.screen };
 		history.replaceState(null, '', '#' + toFragment(p));
 		current = location.hash;
 		runNode(/** @type {any} */ (p), false);
@@ -417,7 +467,7 @@ if (page === 'join') {
 } else if (f.ok) {
 	const role = f.role ?? 'term';
 	const name = f.name ?? defaultName(role);
-	const p = { grid: f.grid, key: f.key, role, name, conf: f.conf, jit: f.jit };
+	const p = { grid: f.grid, key: f.key, role, name, conf: f.conf, jit: f.jit, screen: f.screen };
 	if (!f.name || !f.role) history.replaceState(null, '', '#' + toFragment(p));
 	current = location.hash;
 	runNode(/** @type {any} */ (p), false);

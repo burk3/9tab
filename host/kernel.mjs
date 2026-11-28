@@ -18,6 +18,19 @@ import { host9pImports } from "./host9p.mjs";
  * @property {Uint8Array} [nvram]  the machine's nvram, #Z/nvram (absent if not given);
  *   kernel writes change it in place, so a reboot with the same array keeps them
  * @property {EtherPortLike} [ether]  the node's ether port (#l0); none: no interface
+ * @property {ScreenLike} [screen]  the node's screen (#i, #m, #b); none: no screen
+ */
+
+/**
+ * A screen for the kernel (AGENTS.md "Screen"): its size, fixed at boot,
+ * and what to do with changed pixels and the cursor.
+ * @typedef {object} ScreenLike
+ * @property {number} width  pixels
+ * @property {number} height
+ * @property {(x: number, y: number, w: number, h: number, rgba: Uint8ClampedArray) => void} flush
+ *   changed pixels: a w by h rectangle at x, y, RGBA rows (alpha 255), a new array each time
+ * @property {(c: {x: number, y: number, clr: Uint8Array, set: Uint8Array}) => void} [cursor]
+ *   the Plan 9 cursor now (/dev/cursor: offset x, y; clr and set, 32 bytes each)
  */
 
 /**
@@ -52,13 +65,27 @@ import { host9pImports } from "./host9p.mjs";
  * @property {() => void} stop  stop the instance at its next suspension
  * @property {{switches: number, started: number, freed: number, idles: number, yields: number, events: Array<[string, number]>, ether: EtherCounters}} stats
  * @property {WebAssembly.Memory} memory
+ * @property {(x: number, y: number, buttons: number) => void} mouse  absolute mouse state (buttons: 1, 2, 4; 8, 16 scroll)
+ * @property {(code: string, down: boolean) => boolean} key  a physical key (KeyboardEvent.code); false if it has no scancode
+ * @property {(bytes: Uint8Array) => void} scancodes  raw PS/2 set 1 scancodes
+ * @property {(text: string) => void} text  text typed as runes (a soft keyboard, a paste)
+ * @property {() => ({width: number, height: number, rgba: Uint8ClampedArray}|null)} framebuffer  a copy of the screen now
  */
 
 import { createJitHost } from "./jit.mjs";
+import { scancodes as keyScancodes } from "./screen.mjs";
 
 const IRQ_CONS = 1 << 0;
 const IRQ_HOST9P = 1 << 1;
 const IRQ_ETHER = 1 << 2;
+const IRQ_INPUT = 1 << 3;
+/** Queued input the host holds for the kernel; more is dropped. */
+const INPUTQ = 4096;
+/** Scancode or text bytes the kernel takes at a time, and how often. */
+const KEYBATCH = 24;
+const KEYPACEMS = 10;
+/** Dirty rectangles kept separate before they are merged into one. */
+const MAXDIRTY = 16;
 /** Received frames the host holds for the kernel; more are dropped. */
 const ETHERQ = 8192;
 const MAXEVENTS = 4096;
@@ -134,6 +161,22 @@ export async function boot(opts) {
 	const stats = { switches: 0, started: 0, freed: 0, idles: 0, yields: 0, events: /** @type {Array<[string, number]>} */ ([]), ether: etherStats };
 	/** @type {(id: number) => Promise<void>} */
 	let procEntry;
+	const screen = opts.screen ?? null;
+	/** @type {{ptr: number, width: number, height: number, stride: number}|null} the kernel's framebuffer */
+	let fb = null;
+	/** @type {number[][]} dirty rectangles [x0, y0, x1, y1] not yet given to the screen */
+	let dirty = [];
+	/** @type {ReturnType<typeof setTimeout>|null} */
+	let flushTimer = null;
+	/** @type {number[][]} [x, y, buttons], oldest first */
+	const mouseq = [];
+	/** the buttons of the last mouse event the kernel took */
+	let mouseTaken = 0;
+	/** @type {number[]} scancode bytes */
+	let kbdq = [];
+	let textq = new Uint8Array(0);
+	const screenStats = { flushes: 0, rects: 0, pixels: 0, cursors: 0, mouse: 0, keys: 0, text: 0 };
+	/** @type {any} */ (stats).screen = screenStats;
 
 	const u8 = () => new Uint8Array(memory.buffer);
 	const bytes = (p, n) => u8().slice(p >>> 0, (p >>> 0) + (n >>> 0));
@@ -151,6 +194,10 @@ export async function boot(opts) {
 		resumers.clear();
 		if (ether && ether.onframe === onEtherFrame) ether.onframe = null;
 		etherq.length = 0;
+		// what the kernel drew last (a boot failure, powering off) stays on the screen
+		if (flushTimer !== null) clearTimeout(flushTimer);
+		if (paceTimer !== null) clearTimeout(paceTimer);
+		flushScreen();
 		resolveExit(r);
 	}
 
@@ -175,6 +222,75 @@ export async function boot(opts) {
 		if (n + 1 > etherStats.rxQueueMax) etherStats.rxQueueMax = n + 1;
 		irqword()[0] |= IRQ_ETHER;
 		wakeIdle();
+	}
+
+	/** Give the screen the pixels of the dirty rectangles. */
+	function flushScreen() {
+		flushTimer = null;
+		if (!fb || !screen || dirty.length === 0) return;
+		const m = u8();
+		for (const [x0, y0, x1, y1] of dirty) {
+			const w = x1 - x0, h = y1 - y0;
+			const rgba = new Uint8ClampedArray(w * h * 4);
+			for (let y = 0; y < h; y++) {
+				const o = fb.ptr + (y0 + y) * fb.stride + x0 * 4;
+				rgba.set(m.subarray(o, o + w * 4), y * w * 4);
+			}
+			for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
+			screenStats.rects++;
+			screenStats.pixels += w * h;
+			screen.flush(x0, y0, w, h, rgba);
+		}
+		screenStats.flushes++;
+		dirty = [];
+	}
+
+	/** A rectangle the kernel changed: merged with the others, given to the screen from a macrotask. */
+	function addDirty(x0, y0, x1, y1) {
+		if (!fb) return;
+		x0 = Math.max(0, x0); y0 = Math.max(0, y0);
+		x1 = Math.min(fb.width, x1); y1 = Math.min(fb.height, y1);
+		if (x0 >= x1 || y0 >= y1) return;
+		let r = [x0, y0, x1, y1];
+		// absorb every rectangle that overlaps or touches the new one
+		for (let i = 0; i < dirty.length;) {
+			const d = dirty[i];
+			if (d[0] <= r[2] && r[0] <= d[2] && d[1] <= r[3] && r[1] <= d[3]) {
+				r = [Math.min(d[0], r[0]), Math.min(d[1], r[1]), Math.max(d[2], r[2]), Math.max(d[3], r[3])];
+				dirty.splice(i, 1);
+				i = 0;
+			} else
+				i++;
+		}
+		dirty.push(r);
+		if (dirty.length > MAXDIRTY) {
+			const b = dirty.reduce((a, d) => [Math.min(a[0], d[0]), Math.min(a[1], d[1]), Math.max(a[2], d[2]), Math.max(a[3], d[3])]);
+			dirty = [b];
+		}
+		if (flushTimer === null) flushTimer = setTimeout(flushScreen, 0);
+	}
+
+	function raiseInput() {
+		if (result) return;
+		irqword()[0] |= IRQ_INPUT;
+		wakeIdle();
+	}
+
+	/*
+	 * Keys and text go to the kernel a little at a time: kbdfs drops a
+	 * rune its reader (rio) is more than 128 messages behind on, so a
+	 * paste or a burst is paced, KEYBATCH bytes every KEYPACEMS.
+	 */
+	/** @type {ReturnType<typeof setTimeout>|null} */
+	let paceTimer = null;
+	let kbdHeld = false, textHeld = false;
+	function paceInput() {
+		if (paceTimer !== null || result) return;
+		paceTimer = setTimeout(() => {
+			paceTimer = null;
+			kbdHeld = textHeld = false;
+			if (kbdq.length || textq.length) raiseInput();
+		}, KEYPACEMS);
 	}
 
 	function wakeIdle() {
@@ -295,6 +411,60 @@ export async function boot(opts) {
 				etherStats.rxBytes += k;
 				return k;
 			},
+			host_screen_size(p) {
+				if (!screen) return 0;
+				const v = new DataView(memory.buffer, p >>> 0, 8);
+				v.setUint32(0, screen.width >>> 0, true);
+				v.setUint32(4, screen.height >>> 0, true);
+				return 1;
+			},
+			host_screen_init(p, w, h, stride) {
+				if (!screen) return;
+				fb = { ptr: p >>> 0, width: w, height: h, stride };
+			},
+			host_screen_flush(x0, y0, x1, y1) {
+				addDirty(x0, y0, x1, y1);
+			},
+			host_cursor(p) {
+				if (!screen) return;
+				const b = bytes(p, 72);
+				const v = new DataView(b.buffer);
+				screenStats.cursors++;
+				screen.cursor?.({ x: v.getInt32(0, true), y: v.getInt32(4, true), clr: b.slice(8, 40), set: b.slice(40, 72) });
+			},
+			host_mouse_read(p) {
+				const e = mouseq.shift();
+				if (!e) return 0;
+				mouseTaken = e[2];
+				const v = new DataView(memory.buffer, p >>> 0, 12);
+				v.setInt32(0, e[0], true);
+				v.setInt32(4, e[1], true);
+				v.setInt32(8, e[2], true);
+				return 1;
+			},
+			host_kbd_read(p, n) {
+				if (kbdHeld) return 0;
+				const k = Math.min(n >>> 0, kbdq.length, KEYBATCH);
+				if (k === 0) return 0;
+				u8().set(kbdq.slice(0, k), p >>> 0);
+				kbdq = kbdq.slice(k);
+				kbdHeld = true;
+				paceInput();
+				return k;
+			},
+			host_kbd_text(p, n) {
+				if (textHeld) return 0;
+				// whole runes only: back up over UTF-8 continuation bytes
+				let k = Math.min(n >>> 0, textq.length, KEYBATCH);
+				if (k < textq.length)
+					while (k > 0 && (textq[k] & 0xc0) === 0x80) k--;
+				if (k === 0) return 0;
+				u8().set(textq.subarray(0, k), p >>> 0);
+				textq = textq.slice(k);
+				textHeld = true;
+				paceInput();
+				return k;
+			},
 			host_conf(p, n) {
 				u8().set(confBytes.subarray(0, Math.min(n, confBytes.length)), p >>> 0);
 				return confBytes.length;
@@ -349,6 +519,57 @@ export async function boot(opts) {
 		},
 		stats,
 		memory,
+		mouse(x, y, buttons) {
+			if (result || !screen) return;
+			screenStats.mouse++;
+			x = Math.round(x) | 0;
+			y = Math.round(y) | 0;
+			buttons &= 31;
+			// a move replaces a queued move with the same buttons: only
+			// positions are lost, never where a button went down or up
+			const last = mouseq[mouseq.length - 1];
+			const before = mouseq.length > 1 ? mouseq[mouseq.length - 2][2] : mouseTaken;
+			if (last && last[2] === buttons && before === buttons) {
+				last[0] = x;
+				last[1] = y;
+			} else if (mouseq.length < INPUTQ)
+				mouseq.push([x, y, buttons]);
+			raiseInput();
+		},
+		key(code, down) {
+			const b = keyScancodes(code, down);
+			if (!b) return false;
+			this.scancodes(b);
+			return true;
+		},
+		scancodes(b) {
+			if (result || !screen || b.length === 0 || kbdq.length + b.length > INPUTQ) return;
+			screenStats.keys += b.length;
+			kbdq.push(...b);
+			raiseInput();
+		},
+		text(t) {
+			if (result || !screen || !t) return;
+			const b = enc.encode(t);
+			if (textq.length + b.length > 64 * INPUTQ) return;
+			screenStats.text += b.length;
+			const q = new Uint8Array(textq.length + b.length);
+			q.set(textq);
+			q.set(b, textq.length);
+			textq = q;
+			raiseInput();
+		},
+		framebuffer() {
+			if (!fb) return null;
+			const m = u8();
+			const rgba = new Uint8ClampedArray(fb.width * fb.height * 4);
+			for (let y = 0; y < fb.height; y++) {
+				const o = fb.ptr + y * fb.stride;
+				rgba.set(m.subarray(o, o + fb.width * 4), y * fb.width * 4);
+			}
+			for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
+			return { width: fb.width, height: fb.height, rgba };
+		},
 		jit: jit ? jit.stats : null,
 	};
 }

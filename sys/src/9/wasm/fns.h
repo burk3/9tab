@@ -24,6 +24,7 @@ enum {
 	IRQcons	= 1<<0,
 	IRQhost9p	= 1<<1,
 	IRQether	= 1<<2,
+	IRQinput	= 1<<3,	/* screen nodes: mouse, scancodes, text */
 };
 extern u32int hostirqs;
 
@@ -76,6 +77,12 @@ extern void selftest9p(void);
 
 /* etherwasm.c */
 extern void etherwasmintr(void);
+
+/* screen.c, devkbd.c */
+extern void screeninit(void);
+extern int screenpresent(void);
+extern void screenmouseintr(void);
+extern void kbdwasmintr(void);
 
 /* main.c */
 extern char *getconf(char *name);

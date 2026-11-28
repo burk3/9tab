@@ -211,6 +211,49 @@ input[type="text"] {
 .kstate[data-state="panicked"], .kstate[data-state="trapped"], .kstate[data-state="failed"] { color: var(--bad); }
 .kstate[data-state="halted"], .kstate[data-state="stopped"] { color: var(--warn); }
 
+/* a terminal's screen: rio in a canvas, Plan 9 pixels a whole number of device pixels */
+.screenbar {
+	display: flex; flex-wrap: wrap; gap: .4rem;
+	padding: .3rem .5rem;
+	background: var(--tag);
+	border-bottom: 1px solid var(--rule);
+}
+.screenbar button { min-height: 1.9rem; padding: .1rem .6rem; font: 13px/1.3 var(--mono); }
+.screenbar .logtoggle[aria-pressed="true"] { background: var(--rule); color: var(--paper); }
+@media (pointer: fine) { .screenbar .kbd { display: none; } }
+.screenbox {
+	position: relative;
+	display: flex; align-items: center; justify-content: center;
+	height: calc(100vh - 6.6rem);
+	height: calc(100dvh - 6.6rem);
+	min-height: 12rem;
+	overflow: hidden;
+	background: #777777;	/* rio's background, around a screen smaller than its box */
+}
+.screenbox:fullscreen { height: 100%; background: #000; }
+canvas.screen {
+	display: block;
+	flex: none;
+	image-rendering: pixelated;
+	image-rendering: crisp-edges;
+	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-touch-callout: none;
+	cursor: default;
+}
+canvas.screen:focus-visible { outline: none; }
+textarea.kbdtext {
+	position: absolute; left: 0; bottom: 0;
+	width: 1px; height: 1px;
+	padding: 0; border: 0; margin: 0;
+	opacity: 0; resize: none; overflow: hidden;
+	font-size: 16px;	/* no zoom-on-focus */
+	caret-color: transparent;
+}
+.console.log .cin { display: none; }
+.console.log .out { height: calc(100dvh - 6.6rem); }
+
 /* panels: a tag bar (the summary) over a text surface */
 .side { display: flex; flex-direction: column; min-width: 0; }
 .panel { border-bottom: 1px solid var(--rule); }
@@ -292,6 +335,7 @@ input[type="text"] {
 	.node.fresh .side { display: flex; }
 	.cpane { min-height: 0; border-right: 1px solid var(--rule); }
 	.console .out { flex: 1; height: auto; min-height: 0; }
+	.console.log .out { height: auto; }
 	.status { border-bottom: 0; }
 	.side { overflow: auto; }
 }

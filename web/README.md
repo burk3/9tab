@@ -9,7 +9,8 @@ requests outside the page's own origin.
 | `index.html` | The front door. Without a grid in the fragment: what 9back is and "Start a grid", which makes a grid id and join key and turns the tab into the grid's first node. With a grid: the node view. |
 | `join.html` | What the QR code opens (`/join` on the hub server). Checks the browser, picks a node name and becomes a node at once. |
 | `app.mjs` | Both pages: front door, node view (console, status line, grid panel, join panel), tab behaviour. |
-| `console.mjs` | The console: a dumb UTF-8 line console with bounded scrollback. |
+| `console.mjs` | The console: a dumb UTF-8 line console with bounded scrollback. On a terminal with a screen it is the kernel log, behind the `log` toggle. |
+| `screen.mjs` | A terminal's screen: the canvas (sized to its box at boot, Plan 9 pixels a whole number of device pixels, `fitScreen`), the Plan 9 cursor as its CSS cursor, and input: mouse buttons 1-3 and the wheel (4, 5), keys as `KeyboardEvent.code`, text from a hidden textarea (a phone's keyboard, pastes); touch: tap is button 1, drag is a button 1 drag, long press is button 3. |
 | `node-worker.mjs` | The Web Worker that owns one node: kernel, ether port, root image. |
 | `support.mjs` | The browser check, and the page shown instead of a broken node. |
 | `style.css`, `favicon.svg` | Look: rio/acme colours, light and dark. |
@@ -22,7 +23,7 @@ join URLs, names, device summary, boot configuration).
 All state is in the fragment, never in the path or query, so none of it
 reaches a server:
 
-`#grid=<id>&key=<secret>&role=<first|cpu|term>&name=<sysname>&conf=<text>`
+`#grid=<id>&key=<secret>&role=<first|cpu|term>&name=<sysname>&conf=<text>[&jit=0][&screen=0]`
 
 - `grid`: 128 random bits, base64url (22 characters or more). Not secret,
   but unguessable; it names the hub's switch (`/ether/<grid>`).
@@ -33,6 +34,9 @@ reaches a server:
   link carries `cpu` or `term` only; without a role a node is a `term`.
 - `name`: the node's sysname; picked (`fs`, `cpu-xxxx`, `term-xxxx`) and
   written back into the fragment when absent, so a reload keeps it.
+- `screen=0`: a terminal stays a text console. Without it a `term` node
+  gets a screen and runs rio; `first` and `cpu` nodes never have one.
+- `jit=0`: run user code interpreted.
 - `conf`: extra boot configuration lines, URI-encoded, `\n`-separated.
   `#conf=selftest%3D1` on the front door starts a grid whose first node runs
   the kernel self-test.
@@ -47,6 +51,10 @@ Page to worker:
 | --- | --- |
 | `{t:'start', role, name, grid, conf, transport:'ws'\|'bc', origin, jit, hello:{name,role,device}, wasmUrl?, jitUrl?, rootUrl?}` | Run the node once (`host/node.mjs`). `conf` is the full boot configuration text (`nodeConf`, which carries the join key). `jit` (false for `#jit=0`): fetch and run the JIT kernel (`jitUrl`, default `build/9back-jit.wasm`) if this worker can run the JIT, else the interpreter kernel (`wasmUrl`, default `build/9back.wasm`); only the kernel that runs is fetched (`chooseKernel`), and a fallback is one `note`. |
 | `{t:'input', data}` | Console input, a string or `Uint8Array`. |
+| `start`'s `screen: {width, height, canvas?}` | A terminal's screen: its size, and the page canvas's `OffscreenCanvas` (transferred), which the worker draws the kernel's changed rectangles into; without one the worker posts `blit`s. |
+| `{t:'mouse', x, y, b}` | The mouse, absolute, in screen pixels; `b`: Plan 9 buttons (1, 2, 4; 8, 16 the wheel). |
+| `{t:'key', code, down}` | A physical key (`KeyboardEvent.code`), going down or up. |
+| `{t:'text', text}` | Text that came as no key, typed as runes. |
 | `{t:'ack'}` | The last `cons` message is on screen; the next may come. |
 | `{t:'hello', hello}` | Update what this node tells the grid (`port.setHello`). |
 | `{t:'visible'}` | The page became visible: reconnect the hub socket now. |
@@ -62,6 +70,8 @@ Worker to page:
 | `{t:'kernel', jit}` | Which kernel runs: `jit` true for the JIT kernel. |
 | `{t:'cons', data, dropped}` | Console bytes (`Uint8Array`, transferred), at most 32 KiB; at most one in flight until acked. `dropped`: bytes lost before these because the page fell more than 1 MiB behind. |
 | `{t:'note', text}` | A message from the host (not the kernel), shown set apart. |
+| `{t:'cursor', x, y, clr, set}` | The Plan 9 cursor changed (`/dev/cursor`: offset, 32-byte `clr` and `set`); the page makes it the canvas's CSS cursor. |
+| `{t:'blit', x, y, w, h, rgba}` | Only without OffscreenCanvas: changed pixels for the page to draw (`rgba` an `ArrayBuffer`, transferred). |
 | `{t:'stats', uptime, kernel, ether}` | Every second: uptime in ms, `kernel.stats` counters (no event log), `port.stats`. |
 | `{t:'peers', peers, me}` | The grid: `port.peers`, and this node's MAC. |
 | `{t:'net', state, mac, id}` | Ether port state: `connecting`, `open`, `closed`; `id` is the port's presence id (BroadcastChannel), which the page uses to say `bye` for the worker at `pagehide`. |

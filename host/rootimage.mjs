@@ -97,12 +97,15 @@ export function checkBootConf(conf, nvram) {
 /**
  * Boot configuration for the stock boot path onto the host's root:
  * `nobootprompt=host` (bootrc's host method, #Z/9p), the user and
- * service, and `nvram=#Z/nvram` when the host supplies one.
- * @param {{ service?: 'cpu'|'terminal', user?: string, nvram?: boolean, sysname?: string }} [o]
+ * service, and `nvram=#Z/nvram` when the host supplies one.  The
+ * console is the uart (`console=0`: kbdfs reads /dev/eia0), except on a
+ * node with a screen, whose kbdfs reads the keyboard, as a 9front
+ * terminal with a display does.
+ * @param {{ service?: 'cpu'|'terminal', user?: string, nvram?: boolean, sysname?: string, screen?: boolean }} [o]
  * @returns {string[]}  key=value lines
  */
 export function bootConf(o = {}) {
-	const l = ['console=0', 'nobootprompt=host', `service=${o.service ?? 'terminal'}`, `user=${o.user ?? 'glenda'}`];
+	const l = [...(o.screen ? [] : ['console=0']), 'nobootprompt=host', `service=${o.service ?? 'terminal'}`, `user=${o.user ?? 'glenda'}`];
 	if (o.nvram) l.push('nvram=#Z/nvram');
 	if (o.sysname) l.push(`sysname=${o.sysname}`);
 	return l;

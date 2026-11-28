@@ -101,6 +101,11 @@ const LIBSEC = "chacha chachablock sha2_128 sha2_64 sha2block128 sha2block64" +
 // the libsec closure of devtls and devcap also needs these libc members
 LIBC.port += " toupper";
 LIBC["9sys"] += " abort";
+// graphics (devdraw, wasm/screen.c): the kernel's libmemlayer, libmemdraw and libdraw subset
+const LIBMEMLAYER = "draw lalloc layerop ldelete lhide line load lorigin lsetrefresh ltofront ltorear unload warp";
+const LIBMEMDRAW = "alloc arc cload cmap cread defont draw ellipse fillpoly line load poly string subfont unload warp";
+const LIBDRAW = "arith badrect bytesperline chan defont icossin icossin2 rectclip rgb fmt drawrepl";
+LIBC.port += " strdup";
 
 /** Parse the conf file: sections dev, link, ip, misc, port (9front mkdevc syntax). */
 function readconf() {
@@ -520,7 +525,11 @@ async function main() {
 	const libipjobs = LIBIP.split(" ").map((f) => cjob(`sys/src/libip/${f}.c`, "libip", LINC));
 	const libsecjobs = LIBSEC.split(" ").map((f) => cjob(`sys/src/libsec/port/${f}.c`, "libsec", [...LINC, "-I", "sys/src/libmp/port"]));
 
-	const all = [...kjobs, ...rtjobs, ...libcjobs, ...libsecjobs, ...libipjobs];
+	const gfxjobs = (dir, list) => list.split(" ").map((f) => cjob(`sys/src/${dir}/${f}.c`, dir, LINC));
+	const libmemlayerjobs = gfxjobs("libmemlayer", LIBMEMLAYER);
+	const libmemdrawjobs = gfxjobs("libmemdraw", LIBMEMDRAW);
+	const libdrawjobs = gfxjobs("libdraw", LIBDRAW);
+	const all = [...kjobs, ...rtjobs, ...libcjobs, ...libsecjobs, ...libipjobs, ...libmemlayerjobs, ...libmemdrawjobs, ...libdrawjobs];
 	const r = await compile(all);
 	if (r.failed) {
 		console.error(`build: ${r.failed} of ${r.n} compiles failed`);
@@ -531,7 +540,10 @@ async function main() {
 	const kwemu = await buildemu();
 	const libip = await archive("libip.a", libipjobs.map((j) => j.obj));
 	const objs = [...kjobs, ...rtjobs].map((j) => j.obj);
-	const libs = [libip, libsec, libc];
+	const libmemlayer = await archive("libmemlayer.a", libmemlayerjobs.map((j) => j.obj));
+	const libmemdraw = await archive("libmemdraw.a", libmemdrawjobs.map((j) => j.obj));
+	const libdraw = await archive("libdraw.a", libdrawjobs.map((j) => j.obj));
+	const libs = [libmemlayer, libmemdraw, libdraw, libip, libsec, libc];
 	const l1 = await link(OUT, [...objs, path.join(BUILD, "kwemu.o"), ...libs], [], r.n > 0);
 	// the same kernel with kwemu's JIT tier (boot({ jit: true }), host/jit.mjs)
 	const l2 = await link(OUTJIT, [...objs, path.join(BUILD, "kwemu-jit.o"), ...libs], ["--export-table"], r.n > 0);

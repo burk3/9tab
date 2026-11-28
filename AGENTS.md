@@ -113,8 +113,16 @@ something it states, change the statement in the same piece of work.
   that created it. Its network is 10.9.0.0/24, authdom `9back`, user
   `glenda` everywhere. The first node (10.9.0.1) is the only node with a
   root image: it is the file, auth, DHCP and cpu server.
+- **Who gets a screen**: in the browser a `term` node gets one (a canvas,
+  `web/screen.mjs`; see "Screen" under "Host interface") and boots into
+  rio, unless the page fragment says `screen=0` (`wantsScreen` in
+  `host/gridconf.mjs`); the first node and `cpu` nodes never have one,
+  nor does a node under the Node CLI. The page shows the screen, with the
+  kernel's uart text as a log behind a toggle; a tap is button 1, a long
+  press button 3, and a button brings up a phone's keyboard.
 - **Boot keys** (`host/gridconf.mjs` `nodeConf`): every node gets
-  `console=0 sysname= service= user=glenda` and `nvram=#Z/nvram`, an nvram
+  `console=0 sysname= service= user=glenda` (a node with a screen: no
+  `console=0`, so its kbdfs reads the keyboard, not the uart) and `nvram=#Z/nvram`, an nvram
   from the join key (`gridSecrets(key, {authdom:'9back'}).nvram`;
   factotum -S loads its dp9ik key, on terminals too). The first node:
   `nobootprompt=host service=cpu`. Joiners (`cpu`, `term`):
@@ -161,7 +169,8 @@ something it states, change the statement in the same piece of work.
   the lost root. When a first node is back the joiner boots again. A
   kernel reboot boots again on the same tree, nvram and port.
 - **Joining** is opening the join URL, which the grid page's QR code
-  encodes: `<origin>/join#grid=<id>&key=<secret>&role=<cpu|term>`.
+  encodes: `<origin>/join#grid=<id>&key=<secret>&role=<cpu|term>`
+  (`&screen=0`: a terminal without a screen).
   Everything after `#` stays in the browser; the key leaves the node only
   as dp9ik inside 9front's protocols.
 - **The hub server** (`server/hub.mjs`, Node, no dependencies) is
@@ -227,6 +236,8 @@ Exports:
 
 IRQ bits: 0 console input. Later devices take the next free bit and add a row here.
 IRQ bit 1: host 9P, a promised reply was queued on some connection (`#Z` wakes its readers).
+IRQ bit 2: ethernet, received frames are queued (below).
+IRQ bit 3: screen input, mouse events, scancodes or text are queued (below).
 
 Host device `#Z` (`sys/src/9/wasm/devhost9p.c`, decision 10):
 `#Z/9p`: each open is a new connection (`host_9p_open`), a write
@@ -252,6 +263,44 @@ counts (`stats.ether`).
 | `host_ether_send` | no | `(ptr, len)` | Send one frame (14..1514 bytes, no FCS) to the port. |
 | `host_ether_recv` | no | `(ptr, max) -> i32` | Take the oldest queued received frame into the buffer (cut to `max` bytes); returns its length, 0 when the queue is empty. |
 
+Screen (only when the host supplies one: `boot({ screen })` in
+`host/kernel.mjs`, a `ScreenLike` `{ width, height, flush(x, y, w, h, rgba),
+cursor?(c) }`; as `#l0` without an ether port, without a screen the kernel
+has no framebuffer, `conf.monitor` is 0 and `#i`, `#m` and `#b` do not
+attach). `sys/src/9/wasm/screen.c` keeps the framebuffer in kernel memory
+(`xalloc`), `XBGR32`: each pixel's bytes are R, G, B, x, a canvas's order,
+so the host copies rows and sets alpha to 255. Its size is the host's,
+fixed at boot (64..4096 pixels a side). devdraw runs as a soft screen:
+every change it makes is reported by rectangle (`flushmemscreen`); the
+host merges them and hands the screen the pixels from a macrotask, and
+once more as the kernel exits, so a last message stays visible. Kernel
+text (`screenputs`, the boot's prints and bootrc's questions) is drawn in
+a console window, as on a 9front PC, until the first `attachscreen` (a
+client of `#i`, rio); from then on it goes only to the uart, which every
+node keeps. There is no software cursor: `setcursor` hands the host the
+current `/dev/cursor` image, which the page shows as the canvas's CSS
+cursor. Input is pulled: the host queues it, raises IRQ bit 3, and the
+interrupt takes mouse events into devmouse (`absmousetrack`, absolute)
+and scancodes and text into `#b` (`sys/src/9/wasm/devkbd.c`). `#b/scancode`
+gives PS/2 set 1 scancodes, which stock kbdfs reads as on a PC
+(`host/screen.mjs` maps `KeyboardEvent.code` to them; `#b/leds` takes
+writes and does nothing). `#b/kbdtext` gives text that came as no key (a
+phone's keyboard, a paste) as whole UTF-8 runes; bootrc copies it into
+kbdfs's `kbdin`, which takes a string as typed runes (kbdfs(8)). kbdfs
+drops a rune when rio is 128 messages behind, so the host paces keys and
+text: at most 24 bytes of each every 10 ms. A mouse move replaces a queued
+move with the same buttons; a button change is never merged away.
+
+| Import | Suspending | Signature | Does |
+| --- | --- | --- | --- |
+| `host_screen_size` | no | `(ptr) -> i32` | Store the screen's width and height (two `u32`) at `ptr`; 1, or 0 when the host has no screen. |
+| `host_screen_init` | no | `(ptr, width: i32, height: i32, stride: i32)` | The framebuffer is at `ptr`: `height` rows of `stride` bytes, 4 bytes a pixel (R, G, B, x). Called once, at boot. |
+| `host_screen_flush` | no | `(x0: i32, y0: i32, x1: i32, y1: i32)` | The kernel changed the pixels of this rectangle (`max` exclusive). |
+| `host_cursor` | no | `(ptr)` | The cursor is now the Plan 9 `Cursor` at `ptr`, 72 bytes: offset x, y (`i32`, the image's top left relative to the hot spot), then `clr` and `set`, 32 bytes each (16x16 bits, two bytes a row, most significant bit leftmost; set bits black, clr bits white). |
+| `host_mouse_read` | no | `(ptr) -> i32` | Take the oldest queued mouse event: x, y, buttons (three `i32`; buttons 1, 2, 4 for buttons 1-3, 8 and 16 the wheel); 1, or 0 when none is queued. |
+| `host_kbd_read` | no | `(ptr, len) -> i32` | Take up to `len` queued scancode bytes; returns the count, 0 when none (or none until the next pacing step). |
+| `host_kbd_text` | no | `(ptr, len) -> i32` | Take up to `len` bytes of queued text, whole UTF-8 runes only; returns the count, 0 when none. |
+
 Switches resolve promises, so a kernel that never idles would run on
 microtasks alone; the host therefore resumes the next stack from a
 macrotask at least every 20 ms (`YIELDMS` in `host/kernel.mjs`), and the
@@ -276,8 +325,8 @@ and sizes, `i64`, so JS receives BigInt.
 | `kw_host_jit_compile` | no | `(ptr: i64, len: i64, slot: i32, flags: i32) -> i32` | Compile the `len`-byte wasm module at `ptr` (imports `env.memory`, `env.table`; exports `f`), install `f` in table slot `slot`; flags bit 0: call `f(0n,0n,0n,0n)` once first. 0 installed, -1 failed (slot untouched); never throws. |
 | `kw_host_jit_free` | no | `(slot: i32)` | Put back the stub the slot held before its first compile. |
 
-Later tables (9P channel device, ethernet, framebuffer/input) are added by
-the work that introduces them, in this section, before the code is written.
+Later tables (more devices) are added by the work that introduces them,
+in this section, before the code is written.
 
 ## Building and running
 
@@ -303,7 +352,12 @@ under `dev` plus its `devX.c`. Its `bootdir` section lists the files of
 name; `dir/*`), linked into the kernel image. kwemu is `build/kwemu.o`
 (`build/kwemu-jit.o` in `9back-jit.wasm`, linked `--export-table`), built
 by `tools/build-emu.mjs`, which build.mjs runs. Extra compiler flags:
-`CFLAGS` in the environment. Toolchain: zig 0.17.1 (clang 22).
+`CFLAGS` in the environment. Toolchain: zig 0.17.1 (clang 22). The
+devices include 9front's `draw` (with `wasm/screen.c`) and `mouse`
+(`port/devdraw.c`, `port/devmouse.c`) and the arch's `kbd`
+(`wasm/devkbd.c`); the kernel links the forked `sys/src/libmemlayer`,
+`sys/src/libmemdraw` and the part of `sys/src/libdraw` they use
+(archives, so only what is called is linked).
 
 The boot is 9front's. `#/boot` holds what the arm64 qemu kernel's
 `bootdir` holds: `boot` (`sys/src/9/wasm/boot`, 9front's boot.c built in
@@ -316,18 +370,26 @@ system root (`tools/rootsrc.mjs`: the seed with the overlay `root/`
 applied). `sys/src/9/boot/` holds bootrc and its method scripts forked
 from 9front; `host.rc` adds the method `host`: `nobootprompt=host` posts
 `#Z/9p` as `/srv/boot`, and everything after that (`/lib/namespace`,
-`/arm64/init`, cpurc/termrc) is stock. bootrc differs from 9front in three
+`/arm64/init`, cpurc/termrc) is stock. bootrc differs from 9front in four
 places: `host` in its question; factotum gets `-S` whenever `$nvram`
 is set (so a terminal with an nvram gets its key; without one, `-u` and
 `user=glenda` ask nothing); with `bootretry=n` it tries `nobootprompt`
 n times, then prints `bootrc: <method> boot failed n times; powering off`
-and writes `power off` to `#Z/pmctl` instead of asking. `host/rootimage.mjs` (`bootConf`) gives the
+and writes `power off` to `#Z/pmctl` instead of asking; when there is a
+`/dev/kbdtext` (a screen's `#b`) it runs `cat /dev/kbdtext >/dev/kbdin &`
+after starting kbdfs. `host/rootimage.mjs` (`bootConf`) gives the
 keys an unattended boot needs: `console=0 nobootprompt=host
-service=terminal|cpu user=glenda` and `nvram=#Z/nvram` with an nvram;
+service=terminal|cpu user=glenda` and `nvram=#Z/nvram` with an nvram
+(`bootConf({ screen: true })`: no `console=0`);
 the host refuses `service=cpu` without an nvram (`checkBootConf`),
 since factotum -S would otherwise ask on the console. The console is the
 uart behind kbdfs (bootrc's `aux/kbdfs -q -s cons /dev/eia0`), on cpu
-servers and terminals alike. Other configuration keys: `selftest=1` (the
+servers and terminals alike; the kernel sets `console=0` itself when the
+configuration has no `console`, unless the host gives it a screen. A node
+with a screen boots as a 9front terminal with a display: no `console`,
+so kbdfs reads `#b/scancode` (and runes from `kbdin`), boot messages and
+questions are drawn on the screen and copied to the uart, and glenda's
+profile starts rio. Other configuration keys: `selftest=1` (the
 kernel self-test before proc 0 enters user mode), `kstackreport=1` (print
 every new kernel-stack high-water mark). Without a root and
 `nobootprompt`, bootrc asks for the method, as 9front does.
@@ -335,7 +397,9 @@ every new kernel-stack high-water mark). Without a root and
 The overlay `root/` holds files 9back adds to or replaces in the root
 image (and the bootfs takes binaries from): a patched kbdfs
 (`sys/src/cmd/_aux/kbdfs`, built by `tools/mkarm64.mjs`), glenda's
-profile (stays on the console without a screen), a quiet screenrc,
+profile (rio when there is a screen, `#i` and `#m`; else it stays on the
+console) and riostart (its windows made through wctl one after the other,
+so the shell's window has the focus), a quiet screenrc,
 `cpurc.local`/`termrc.local` (bind `#Z` after `/dev`) and GMT as
 `/adm/timezone/local`. Attributes: `tools/rootsrc.mjs`. The host serves
 the image with `host/rootimage.mjs`: group membership from the image's
@@ -352,7 +416,7 @@ Plan 9 C changes made in the forked sources so that clang builds them
   `RWLock`, `Rendez`), passed as `lock(&x->Lock)`, `&x.QLock`. Embeddings
   whose fields are also used directly keep both views:
   `union { Ref; Ref Ref; };` (also `Timer`, `Chachastate`, `Link`, `Ent`,
-  pool's `Bhdr`, libsec's `AESGCMstate.AESstate`), so `c->ref` and `incref(&c->Ref)` both work. Field names
+  pool's `Bhdr`, libsec's `AESGCMstate.AESstate`, devmouse's `Mouseinfo.Mousestate`), so `c->ref` and `incref(&c->Ref)` both work. Field names
   that collided through two anonymous levels get an explicit field
   (`Proc.pc`, which Plan 9 C resolved to the Timer's lock pc).
 - **No indirect-call mismatches.** Never cast a function pointer; make the
@@ -382,6 +446,9 @@ Plan 9 C changes made in the forked sources so that clang builds them
   closes a stale Chan, `panic: cclose 0x0`.
 - **sizeof in print.** `sizeof`/`nelem` are 64 bits: cast to `int` for
   `%d` (`-Wno-format` hides the mismatch).
+- **libc in the kernel.** What the forked libraries call from libc and
+  the kernel's libc subset lacks is given by the arch: libmemdraw's
+  `_tas` is `tas` (`wasm/lock.c`).
 - **abort** (`libc/9sys/abort.c`) traps (`__builtin_trap`): a nil load
   does not fault.
 - **Image symbols.** `etext`/`edata`/`end` do not exist; use wasm-ld's

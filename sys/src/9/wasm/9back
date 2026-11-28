@@ -21,6 +21,9 @@ dev
 	cap
 	sd
 	rtc
+	draw	screen
+	mouse
+	kbd
 
 link
 	etherwasm

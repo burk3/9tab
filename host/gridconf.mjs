@@ -13,6 +13,9 @@
  *   conf=<text>  extra boot configuration lines (URI-encoded, `\n`-separated)
  *   jit=0        run user code interpreted (default: with kwemu's JIT when
  *                this browser can; host/node.mjs chooseKernel)
+ *   screen=0     a terminal stays a text console (default: a terminal in a
+ *                browser gets a screen and runs rio; cpu and first nodes
+ *                never have one)
  *
  * Pure: no DOM, no I/O. Randomness comes from crypto.getRandomValues
  * unless a source is passed in.
@@ -45,6 +48,7 @@ export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,26}$/;
  * @property {string|null} name
  * @property {string} conf   extra boot configuration ('' if none)
  * @property {boolean} jit   false when the fragment says jit=0 (or false, off, no)
+ * @property {boolean} screen  false when the fragment says screen=0 (or false, off, no)
  * @property {boolean} ok    grid and key are both present and valid
  * @property {string[]} errors  what was present but invalid
  */
@@ -132,13 +136,14 @@ export function parseFragment(hash) {
 	const name = take('name', (v) => NAME_RE.test(v));
 	const conf = cleanConf(kv.get('conf') ?? '');
 	const jit = !/^(0|false|off|no)$/i.test(kv.get('jit') ?? '');
-	return { grid, key, role, name, conf, jit, ok: grid !== null && key !== null, errors };
+	const screen = !/^(0|false|off|no)$/i.test(kv.get('screen') ?? '');
+	return { grid, key, role, name, conf, jit, screen, ok: grid !== null && key !== null, errors };
 }
 
 /**
  * The fragment text (without `#`) for a set of parameters; empty ones are
- * left out, and jit only when it is false (`jit=0`).
- * @param {{ grid?: string|null, key?: string|null, role?: string|null, name?: string|null, conf?: string|null, jit?: boolean }} p
+ * left out, and jit and screen only when they are false (`jit=0`, `screen=0`).
+ * @param {{ grid?: string|null, key?: string|null, role?: string|null, name?: string|null, conf?: string|null, jit?: boolean, screen?: boolean }} p
  */
 export function toFragment(p) {
 	const out = [];
@@ -147,6 +152,7 @@ export function toFragment(p) {
 		if (v) out.push(k + '=' + encodeURIComponent(v));
 	}
 	if (p.jit === false) out.push('jit=0');
+	if (p.screen === false) out.push('screen=0');
 	return out.join('&');
 }
 
@@ -261,8 +267,17 @@ export function cleanConf(text) {
 }
 
 /**
- * The kernel boot configuration (plan9.ini style) of a node.
- * @param {{ role: string, name: string, grid: string, key: string, conf?: string }} p
+ * Whether a node gets a screen: a terminal does, unless told not to
+ * (`screen=0`); the first node and cpu servers never do.
+ * @param {{ role: string, screen?: boolean }} p
+ */
+export const wantsScreen = (p) => p.role === 'term' && p.screen !== false;
+
+/**
+ * The kernel boot configuration (plan9.ini style) of a node. The console
+ * is the uart (`console=0`: kbdfs reads /dev/eia0) unless the node has
+ * a screen (`screen`, a terminal's), whose kbdfs reads the keyboard.
+ * @param {{ role: string, name: string, grid: string, key: string, conf?: string, screen?: boolean }} p
  * @returns {string}  `key=value` lines, each ending in `\n`
  */
 export function nodeConf(p) {
@@ -270,8 +285,9 @@ export function nodeConf(p) {
 	if (!NAME_RE.test(p.name)) throw new TypeError('nodeConf: bad node name');
 	if (!GRID_ID_RE.test(p.grid)) throw new TypeError('nodeConf: bad grid id');
 	if (!KEY_RE.test(p.key)) throw new TypeError('nodeConf: bad key');
+	if (p.screen && p.role !== 'term') throw new TypeError('nodeConf: only a terminal has a screen');
 	const lines = [
-		'console=0',
+		...(p.screen ? [] : ['console=0']),
 		'sysname=' + p.name,
 		'service=' + (p.role === 'term' ? 'terminal' : 'cpu'),
 		'user=glenda',

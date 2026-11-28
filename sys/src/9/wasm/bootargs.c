@@ -79,7 +79,8 @@ bootargsinit(void)
 	}
 	bootargs[n] = '\0';
 	plan9iniinit(bootargs);
-	if(findconf("console") < 0)
+	/* the uart is the console, unless the host gives the node a screen */
+	if(findconf("console") < 0 && !screenpresent())
 		addconf("console", "0");
 }
 
