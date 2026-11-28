@@ -23,6 +23,7 @@ HOSTIMPORT(host_conf)	int	host_conf(u32int, u32int);
 enum {
 	IRQcons	= 1<<0,
 	IRQhost9p	= 1<<1,
+	IRQether	= 1<<2,
 };
 extern u32int hostirqs;
 
@@ -73,6 +74,9 @@ extern int uartwasmhold;
 extern void host9pintr(void);
 extern void selftest9p(void);
 
+/* etherwasm.c */
+extern void etherwasmintr(void);
+
 /* main.c */
 extern char *getconf(char *name);
 extern void setconfenv(void);
@@ -82,6 +86,7 @@ extern int isaconfig(char*, int, ISAConf*);
 extern void links(void);
 extern void selftest(void);
 extern void selftestsec(void);
+extern void selftestip(void);
 
 /* trap.c, mmu.c: user mode on kwemu */
 extern void trapinit(void);

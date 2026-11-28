@@ -36,6 +36,7 @@ const BOOTSTACK = 64 * 1024;
 const CONF = "9back";
 const ARCH = "sys/src/9/wasm";
 const PORT = "sys/src/9/port";
+const IP = "sys/src/9/ip";
 
 const args = process.argv.slice(2);
 const verbose = args.includes("-v");
@@ -94,16 +95,17 @@ const LIBC = {
 	fmt: "dofmt errfmt fltfmt fmt fmtprint fmtquote fmtrune fmtstr fmtvprint seprint smprint snprint sprint vseprint vsmprint vsnprint",
 	"9sys": "convD2M convM2D convM2S convS2M fcallfmt",
 };
+const LIBIP = "classmask eipfmt ipaux parseether parseip ptclbsum";
 const LIBSEC = "chacha chachablock sha2_128 sha2_64 sha2block128 sha2block64" +
 	" aes aesCBC aes_gcm des des3CBC rc4 md5 md5block sha1 sha1block hmac poly1305 ccpoly tsmemcmp prng desmodes aesni";
 // the libsec closure of devtls and devcap also needs these libc members
 LIBC.port += " toupper";
 LIBC["9sys"] += " abort";
 
-/** Parse the conf file: sections dev, link, misc, port (9front mkdevc syntax). */
+/** Parse the conf file: sections dev, link, ip, misc, port (9front mkdevc syntax). */
 function readconf() {
 	const text = fs.readFileSync(path.join(ROOT, ARCH, CONF), "utf8");
-	const conf = { dev: [], link: [], misc: [], port: [], bootdir: [] };
+	const conf = { dev: [], link: [], ip: [], misc: [], port: [], bootdir: [] };
 	let sect = null;
 	for (const line of text.split("\n")) {
 		if (/^\s*$/.test(line) || /^#/.test(line)) continue;
@@ -116,7 +118,7 @@ function readconf() {
 }
 
 function srcfor(name) {
-	for (const d of [ARCH, PORT]) {
+	for (const d of [ARCH, PORT, IP]) {
 		const f = `${d}/${name}.c`;
 		if (fs.existsSync(path.join(ROOT, f))) return f;
 	}
@@ -151,6 +153,15 @@ function genconf() {
 		if (m.startsWith("sd") && m !== "sdscsi") sdifc.push(m.slice(2) + "ifc");
 	}
 	c += "void ramdiskinit(void)\n{\n}\n\n";
+	if (conf.ip.length) {
+		c += `#include "../ip/ip.h"\n`;
+		for (const [p, ...extra] of conf.ip) {
+			files.add(srcfor(p));
+			for (const e of extra) files.add(srcfor(e));
+			c += `extern void ${p}init(Fs*);\n`;
+		}
+		c += "void (*ipprotoinit[])(Fs*) = {\n" + conf.ip.map(([p]) => `\t${p}init,\n`).join("") + "\tnil,\n};\n\n";
+	}
 	if (conf.dev.some(([d]) => d === "uart")) {
 		for (const p of physuart) c += `extern PhysUart ${p};\n`;
 		c += "PhysUart* physuart[] = {\n" + physuart.map((p) => `\t&${p},\n`).join("") + "\tnil,\n};\n\n";
@@ -506,9 +517,10 @@ async function main() {
 		.map((f) => cjob(`wasm/rt/${f}`, "rt", LINC));
 	const libcjobs = Object.entries(LIBC).flatMap(([d, l]) => l.split(" ").map((f) =>
 		cjob(`sys/src/libc/${d}/${f}.c`, "libc", d === "fmt" ? [...LINC, "-I", "sys/src/libc/fmt"] : LINC)));
+	const libipjobs = LIBIP.split(" ").map((f) => cjob(`sys/src/libip/${f}.c`, "libip", LINC));
 	const libsecjobs = LIBSEC.split(" ").map((f) => cjob(`sys/src/libsec/port/${f}.c`, "libsec", [...LINC, "-I", "sys/src/libmp/port"]));
 
-	const all = [...kjobs, ...rtjobs, ...libcjobs, ...libsecjobs];
+	const all = [...kjobs, ...rtjobs, ...libcjobs, ...libsecjobs, ...libipjobs];
 	const r = await compile(all);
 	if (r.failed) {
 		console.error(`build: ${r.failed} of ${r.n} compiles failed`);
@@ -517,8 +529,9 @@ async function main() {
 	const libc = await archive("libc.a", libcjobs.map((j) => j.obj));
 	const libsec = await archive("libsec.a", libsecjobs.map((j) => j.obj));
 	const kwemu = await buildemu();
+	const libip = await archive("libip.a", libipjobs.map((j) => j.obj));
 	const objs = [...kjobs, ...rtjobs].map((j) => j.obj);
-	const libs = [libsec, libc];
+	const libs = [libip, libsec, libc];
 	const l1 = await link(OUT, [...objs, path.join(BUILD, "kwemu.o"), ...libs], [], r.n > 0);
 	// the same kernel with kwemu's JIT tier (boot({ jit: true }), host/jit.mjs)
 	const l2 = await link(OUTJIT, [...objs, path.join(BUILD, "kwemu-jit.o"), ...libs], ["--export-table"], r.n > 0);
