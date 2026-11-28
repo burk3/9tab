@@ -4,9 +4,11 @@
  * (an OffscreenCanvas transferred to it, or rectangles it posts back where
  * there is none), the Plan 9 cursor as the canvas's CSS cursor, and input
  * turned into what the kernel takes (host/kernel.mjs): absolute mouse
- * positions and buttons, physical keys as KeyboardEvent codes (the kernel
- * side makes them PS/2 scancodes for kbdfs), and text that comes as no key
- * (a phone's soft keyboard, a paste) as runes.
+ * positions and buttons; keys that type a character (by the browser's own
+ * layout), a phone's soft keyboard and pastes as text, typed as runes; other
+ * keys (Enter, arrows, modifiers, Ctrl-letter) as KeyboardEvent codes, which
+ * the kernel side makes PS/2 scancodes for kbdfs (KeyMapper in
+ * host/screen.mjs; with keys=raw every key is a scancode).
  *
  * Mouse: buttons 1, 2, 3 are the left, middle and right buttons (the
  * context menu is suppressed), the wheel is buttons 4 and 5. Touch: a tap
@@ -16,7 +18,7 @@
  * @module web/screen
  */
 
-import { fitScreen, cursorImage, SCROLLUP, SCROLLDOWN, SCANCODES } from '../host/screen.mjs';
+import { fitScreen, cursorImage, SCROLLUP, SCROLLDOWN, KeyMapper } from '../host/screen.mjs';
 
 /** A touch held this long without moving is button 3. */
 const LONGPRESS = 450;
@@ -36,7 +38,7 @@ const WHEELSTEP = 48;
  */
 
 /**
- * @param {{ touch?: boolean }} [o]
+ * @param {{ touch?: boolean, rawKeys?: boolean }} [o]  rawKeys: every key a scancode (keys=raw)
  * @returns {ScreenView}
  */
 export function screenView(o = {}) {
@@ -149,34 +151,28 @@ export function screenView(o = {}) {
 		t = null;
 	}
 
-	// ---- keys ----
-	/** @type {Set<string>} keys down, released if the page loses focus */
-	const down = new Set();
+	// ---- keys: characters as text, the rest as scancodes (host/screen.mjs KeyMapper) ----
+	const keys = new KeyMapper({ raw: !!o.rawKeys });
 	/** @param {KeyboardEvent} e */
-	function keydown(e) {
-		if (e.isComposing || !SCANCODES[e.code]) return;
-		/* a phone's keyboard sends key codes for a few keys only; the rest comes as text */
-		e.preventDefault();
-		down.add(e.code);
-		post({ t: 'key', code: e.code, down: true });
-	}
-	/** @param {KeyboardEvent} e */
-	function keyup(e) {
-		if (!SCANCODES[e.code]) return;
-		e.preventDefault();
-		down.delete(e.code);
-		post({ t: 'key', code: e.code, down: false });
+	const like = (e) => ({
+		key: e.key, code: e.code, keyCode: e.keyCode, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey,
+		metaKey: e.metaKey, isComposing: e.isComposing, altGraph: !!e.getModifierState?.('AltGraph'),
+	});
+	/** @param {{ actions: import('../host/screen.mjs').KeyAction[], handled: boolean }} r @param {Event} [e] */
+	function send(r, e) {
+		if (r.handled) e?.preventDefault();
+		for (const a of r.actions) post(a);
 	}
 	function release() {
-		for (const code of down) post({ t: 'key', code, down: false });
-		down.clear();
+		send({ actions: keys.release(), handled: false });
 		if (buttons && !t) mouse(last, 0);
 	}
 	for (const el of [canvas, ta]) {
-		el.addEventListener('keydown', keydown);
-		el.addEventListener('keyup', keyup);
+		el.addEventListener('keydown', (e) => send(keys.down(like(e)), e));
+		el.addEventListener('keyup', (e) => send(keys.up(like(e)), e));
 		el.addEventListener('blur', release);
 	}
+	document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') release(); });
 	/* pastes and soft keyboards: text */
 	const SENTINEL = '​';
 	const reset = () => {

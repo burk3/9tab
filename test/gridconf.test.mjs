@@ -40,14 +40,14 @@ test('newGrid: 128-bit base64url id and key, distinct, hub-compatible', () => {
 
 test('parseFragment: all parameters, with or without #', () => {
 	const f = parseFragment(`#grid=${G}&key=${K}&role=cpu&name=cpu-1a2b&conf=selftest%3D1`);
-	assert.deepEqual(f, { grid: G, key: K, role: 'cpu', name: 'cpu-1a2b', conf: 'selftest=1', jit: true, screen: true, ok: true, errors: [] });
+	assert.deepEqual(f, { grid: G, key: K, role: 'cpu', name: 'cpu-1a2b', conf: 'selftest=1', jit: true, screen: true, rawKeys: false, ok: true, errors: [] });
 	assert.deepEqual(parseFragment(`grid=${G}&key=${K}`).ok, true);
 	assert.equal(parseFragment(`grid=${G}&key=${K}`).role, null);
 });
 
 test('parseFragment: empty, partial and bad input', () => {
-	assert.deepEqual(parseFragment(''), { grid: null, key: null, role: null, name: null, conf: '', jit: true, screen: true, ok: false, errors: [] });
-	assert.deepEqual(parseFragment('#conf=selftest%3D1'), { grid: null, key: null, role: null, name: null, conf: 'selftest=1', jit: true, screen: true, ok: false, errors: [] });
+	assert.deepEqual(parseFragment(''), { grid: null, key: null, role: null, name: null, conf: '', jit: true, screen: true, rawKeys: false, ok: false, errors: [] });
+	assert.deepEqual(parseFragment('#conf=selftest%3D1'), { grid: null, key: null, role: null, name: null, conf: 'selftest=1', jit: true, screen: true, rawKeys: false, ok: false, errors: [] });
 	/* jit=0 turns the JIT off; anything else leaves it on */
 	assert.equal(parseFragment(`#grid=${G}&key=${K}&jit=0`).jit, false);
 	assert.equal(parseFragment('#jit=off').jit, false);
@@ -55,6 +55,9 @@ test('parseFragment: empty, partial and bad input', () => {
 	/* screen=0 keeps a terminal a text console */
 	assert.equal(parseFragment(`#grid=${G}&key=${K}&screen=0`).screen, false);
 	assert.equal(parseFragment('#screen=1').screen, true);
+	/* keys=raw: every key a scancode */
+	assert.equal(parseFragment(`#grid=${G}&key=${K}&keys=raw`).rawKeys, true);
+	assert.equal(parseFragment('#keys=text').rawKeys, false);
 	const bad = parseFragment('#grid=short&key=bad!key&role=root&name=a%20b&x=1');
 	assert.equal(bad.ok, false);
 	assert.deepEqual(bad.errors, ['grid', 'key', 'role', 'name']);
@@ -77,6 +80,8 @@ test('toFragment round-trips through parseFragment', () => {
 	assert.equal(parseFragment('#' + toFragment({ ...p, jit: false })).jit, false);
 	assert.equal(toFragment({ grid: G, screen: false }), `grid=${G}&screen=0`);
 	assert.equal(toFragment({ grid: G, screen: true }), `grid=${G}`);
+	assert.equal(toFragment({ grid: G, rawKeys: true }), `grid=${G}&keys=raw`);
+	assert.equal(parseFragment('#' + toFragment({ ...p, rawKeys: true })).rawKeys, true);
 });
 
 test('joinUrl: hub and static layouts; key only after #', () => {

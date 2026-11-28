@@ -181,8 +181,8 @@ if(test -x /bin/aux/kbdfs){
 		a=/dev/eia^$a
 	aux/kbdfs -q -s cons $a
 
-	# 9back: text the host has that came as no key (a phone's soft
-	# keyboard), typed as runes into kbdfs's kbdin
+	# 9back: the characters the host has (keys that type one, a phone's
+	# keyboard, a paste), as kbd(3) r and R messages, into kbdfs's kbdin
 	if(test -r /dev/kbdtext)
 		cat /dev/kbdtext >/dev/kbdin &
 

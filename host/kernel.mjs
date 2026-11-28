@@ -83,6 +83,8 @@ const IRQ_INPUT = 1 << 3;
 const INPUTQ = 4096;
 /** Scancode or text bytes the kernel takes at a time, and how often. */
 const KEYBATCH = 24;
+/** Text costs kbdfs three messages a rune (press, release, the rune): less of it at a time. */
+const TEXTBATCH = 8;
 const KEYPACEMS = 10;
 /** Dirty rectangles kept separate before they are merged into one. */
 const MAXDIRTY = 16;
@@ -172,9 +174,13 @@ export async function boot(opts) {
 	const mouseq = [];
 	/** the buttons of the last mouse event the kernel took */
 	let mouseTaken = 0;
-	/** @type {number[]} scancode bytes */
-	let kbdq = [];
-	let textq = new Uint8Array(0);
+	/**
+	 * Scancodes and text, one stream in the order they came; adjacent
+	 * runs of one kind are merged.
+	 * @type {{ sc: boolean, b: Uint8Array }[]}
+	 */
+	const keyq = [];
+	let keyqBytes = 0;
 	const screenStats = { flushes: 0, rects: 0, pixels: 0, cursors: 0, mouse: 0, keys: 0, text: 0 };
 	/** @type {any} */ (stats).screen = screenStats;
 
@@ -283,14 +289,50 @@ export async function boot(opts) {
 	 */
 	/** @type {ReturnType<typeof setTimeout>|null} */
 	let paceTimer = null;
-	let kbdHeld = false, textHeld = false;
+	let keyHeld = false;
 	function paceInput() {
 		if (paceTimer !== null || result) return;
 		paceTimer = setTimeout(() => {
 			paceTimer = null;
-			kbdHeld = textHeld = false;
-			if (kbdq.length || textq.length) raiseInput();
+			keyHeld = false;
+			if (keyq.length) raiseInput();
 		}, KEYPACEMS);
+	}
+
+	/** Queue scancodes (sc) or text, after what is queued already. @param {boolean} sc @param {Uint8Array} b */
+	function queueKeys(sc, b) {
+		if (result || !screen || b.length === 0 || keyqBytes + b.length > 64 * INPUTQ) return;
+		const last = keyq[keyq.length - 1];
+		if (last && last.sc === sc) {
+			const m = new Uint8Array(last.b.length + b.length);
+			m.set(last.b);
+			m.set(b, last.b.length);
+			last.b = m;
+		} else
+			keyq.push({ sc, b });
+		keyqBytes += b.length;
+		raiseInput();
+	}
+
+	/**
+	 * The kernel takes from the head of the stream, the kind it asks for
+	 * only: at most KEYBATCH bytes a pacing step, text in whole runes.
+	 * @param {boolean} sc @param {number} p @param {number} n
+	 */
+	function takeKeys(sc, p, n) {
+		const h = keyq[0];
+		if (keyHeld || !h || h.sc !== sc) return 0;
+		let k = Math.min(n >>> 0, h.b.length, sc ? KEYBATCH : TEXTBATCH);
+		if (!sc && k < h.b.length)
+			while (k > 0 && (h.b[k] & 0xc0) === 0x80) k--;
+		if (k === 0) return 0;
+		u8().set(h.b.subarray(0, k), p >>> 0);
+		if (k === h.b.length) keyq.shift();
+		else h.b = h.b.subarray(k);
+		keyqBytes -= k;
+		keyHeld = true;
+		paceInput();
+		return k;
 	}
 
 	function wakeIdle() {
@@ -443,27 +485,10 @@ export async function boot(opts) {
 				return 1;
 			},
 			host_kbd_read(p, n) {
-				if (kbdHeld) return 0;
-				const k = Math.min(n >>> 0, kbdq.length, KEYBATCH);
-				if (k === 0) return 0;
-				u8().set(kbdq.slice(0, k), p >>> 0);
-				kbdq = kbdq.slice(k);
-				kbdHeld = true;
-				paceInput();
-				return k;
+				return takeKeys(true, p, n);
 			},
 			host_kbd_text(p, n) {
-				if (textHeld) return 0;
-				// whole runes only: back up over UTF-8 continuation bytes
-				let k = Math.min(n >>> 0, textq.length, KEYBATCH);
-				if (k < textq.length)
-					while (k > 0 && (textq[k] & 0xc0) === 0x80) k--;
-				if (k === 0) return 0;
-				u8().set(textq.subarray(0, k), p >>> 0);
-				textq = textq.slice(k);
-				textHeld = true;
-				paceInput();
-				return k;
+				return takeKeys(false, p, n);
 			},
 			host_conf(p, n) {
 				u8().set(confBytes.subarray(0, Math.min(n, confBytes.length)), p >>> 0);
@@ -543,21 +568,15 @@ export async function boot(opts) {
 			return true;
 		},
 		scancodes(b) {
-			if (result || !screen || b.length === 0 || kbdq.length + b.length > INPUTQ) return;
+			if (result || !screen || b.length === 0) return;
 			screenStats.keys += b.length;
-			kbdq.push(...b);
-			raiseInput();
+			queueKeys(true, Uint8Array.from(b));
 		},
 		text(t) {
 			if (result || !screen || !t) return;
 			const b = enc.encode(t);
-			if (textq.length + b.length > 64 * INPUTQ) return;
 			screenStats.text += b.length;
-			const q = new Uint8Array(textq.length + b.length);
-			q.set(textq);
-			q.set(b, textq.length);
-			textq = q;
-			raiseInput();
+			queueKeys(false, b);
 		},
 		framebuffer() {
 			if (!fb) return null;
