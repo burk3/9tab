@@ -1,0 +1,86 @@
+<!-- SPDX-License-Identifier: MIT -->
+# web/
+
+The 9back site: static files, plain ESM, no bundler, no dependencies, no
+requests outside the page's own origin.
+
+| File | What |
+| --- | --- |
+| `index.html` | The front door. Without a grid in the fragment: what 9back is and "Start a grid", which makes a grid id and join key and turns the tab into the grid's first node. With a grid: the node view. |
+| `join.html` | What the QR code opens (`/join` on the hub server). Checks the browser, picks a node name and becomes a node at once. |
+| `app.mjs` | Both pages: front door, node view (console, status line, grid panel, join panel), tab behaviour. |
+| `console.mjs` | The console: a dumb UTF-8 line console with bounded scrollback. |
+| `node-worker.mjs` | The Web Worker that owns one node: kernel, ether port, root image. |
+| `support.mjs` | The browser check, and the page shown instead of a broken node. |
+| `style.css`, `favicon.svg` | Look: rio/acme colours, light and dark. |
+
+Shared with the Node side: `host/gridconf.mjs` (grid ids, the fragment,
+join URLs, names, device summary, boot configuration).
+
+## Fragment parameters
+
+All state is in the fragment, never in the path or query, so none of it
+reaches a server:
+
+`#grid=<id>&key=<secret>&role=<first|cpu|term>&name=<sysname>&conf=<text>`
+
+- `grid`: 128 random bits, base64url (22 characters or more). Not secret,
+  but unguessable; it names the hub's switch (`/ether/<grid>`).
+- `key`: 128 random bits, base64url. The grid's secret: it goes to the
+  node's own kernel (`gridkey=`) and appears only in the join link and QR
+  code. It is never sent to the hub server.
+- `role`: `first` (the tab that started the grid), `cpu` or `term`. A join
+  link carries `cpu` or `term` only; without a role a node is a `term`.
+- `name`: the node's sysname; picked (`fs`, `cpu-xxxx`, `term-xxxx`) and
+  written back into the fragment when absent, so a reload keeps it.
+- `conf`: extra boot configuration lines, URI-encoded, `\n`-separated.
+  `#conf=selftest%3D1` on the front door starts a grid whose first node runs
+  the kernel self-test.
+
+Changing the fragment of a running node reloads the page.
+
+## Worker messages
+
+Page to worker:
+
+| Message | Meaning |
+| --- | --- |
+| `{t:'start', role, name, grid, conf, transport:'ws'\|'bc', origin, hello:{name,role,device}, wasmUrl?, rootUrl?}` | Boot the node once. `conf` is the full boot configuration text (`nodeConf`). |
+| `{t:'input', data}` | Console input, a string or `Uint8Array`. |
+| `{t:'ack'}` | The last `cons` message is on screen; the next may come. |
+| `{t:'hello', hello}` | Update what this node tells the grid (`port.setHello`). |
+| `{t:'visible'}` | The page became visible: reconnect the hub socket now. |
+| `{t:'close'}` | The page is going away: close the port (sends `bye`), stop the kernel. |
+
+Worker to page:
+
+| Message | Meaning |
+| --- | --- |
+| `{t:'ready'}` | The worker module loaded. |
+| `{t:'state', state, message?}` | `loading`, `booting`, `running`, `halted`, `stopped`, `panicked`, `trapped` (the instance crashed) or `failed` (could not start). |
+| `{t:'progress', what:'kernel', got, total}` | Kernel download progress. |
+| `{t:'cons', data, dropped}` | Console bytes (`Uint8Array`, transferred), at most 32 KiB; at most one in flight until acked. `dropped`: bytes lost before these because the page fell more than 1 MiB behind. |
+| `{t:'note', text}` | A message from the host (not the kernel), shown set apart. |
+| `{t:'stats', uptime, kernel, ether}` | Every second: uptime in ms, `kernel.stats` counters (no event log), `port.stats`. |
+| `{t:'peers', peers, me}` | The grid: `port.peers`, and this node's MAC. |
+| `{t:'net', state, mac}` | Ether port state: `connecting`, `open`, `closed`. |
+
+## Running it
+
+```sh
+node server/hub.mjs            # prints http://localhost:8080/ and the LAN addresses
+```
+
+Open the printed URL and press "Start a grid". To bring in a phone, open
+the page by a LAN address (not `localhost`), so the QR code carries an
+address the phone can reach.
+
+With the hub server, nodes on any device that can reach it join over a
+WebSocket to its switch, and the grid panel comes from the hub's peers
+list. On any plain static file server (serve the repository root and open
+`/web/`), there is no hub: the page notices (`/api/grid/<id>` does not
+answer JSON), nodes use `BroadcastChannel`, and only tabs of the same
+browser can join; the join link then points at `join.html`.
+
+The screen wake lock needs a secure context (https or localhost); without
+one the node runs anyway and the screen may sleep.
