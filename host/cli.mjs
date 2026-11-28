@@ -1,0 +1,75 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+// Boot 9back under Node with the terminal as its console.
+//
+//	node host/cli.mjs [-w kernel.wasm] [-c key=value]... [--conf file]
+//
+// Ctrl-] quits.  The exit status is the kernel's (0 halt, 2 reboot,
+// 1 panic, trap or quit).
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { boot } from "./kernel.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const QUIT = 0x1d; // Ctrl-]
+
+function usage() {
+	process.stderr.write("usage: node host/cli.mjs [-w kernel.wasm] [-c key=value]... [--conf file]\n");
+	process.exit(1);
+}
+
+let wasmPath = path.join(ROOT, "build", "9back.wasm");
+const conf = [];
+const args = process.argv.slice(2);
+for (let i = 0; i < args.length; i++) {
+	const a = args[i];
+	if (a === "-w" && i + 1 < args.length) wasmPath = args[++i];
+	else if (a === "-c" && i + 1 < args.length) conf.push(args[++i]);
+	else if (a === "--conf" && i + 1 < args.length) conf.push(fs.readFileSync(args[++i], "utf8").trimEnd());
+	else usage();
+}
+if (!conf.some((l) => /^console=/m.test(l))) conf.unshift("console=0");
+
+let bytes;
+try {
+	bytes = fs.readFileSync(wasmPath);
+} catch (e) {
+	process.stderr.write(`cli: ${wasmPath}: ${e.message} (run node tools/build.mjs)\n`);
+	process.exit(1);
+}
+
+const tty = process.stdin.isTTY;
+let k;
+try {
+	k = await boot({
+		wasm: bytes,
+		conf: conf.join("\n") + "\n",
+		onConsole: (b) => process.stdout.write(b),
+	});
+} catch (e) {
+	process.stderr.write(`cli: ${e.message}\n`);
+	process.exit(1);
+}
+
+if (tty) process.stdin.setRawMode(true);
+process.stdin.on("data", (d) => {
+	const i = d.indexOf(QUIT);
+	if (i >= 0) {
+		if (i > 0) k.input(d.subarray(0, i));
+		k.stop();
+		return;
+	}
+	k.input(tty ? Buffer.from(d.toString("latin1").replace(/\r/g, "\n"), "latin1") : d);
+});
+process.stdin.on("end", () => {});
+
+const r = await k.exited;
+if (tty) process.stdin.setRawMode(false);
+process.stdin.pause();
+if (r.reason === "stopped") process.stderr.write("\ncli: quit\n");
+else if (r.reason === "trap") process.stderr.write(`\ncli: kernel trapped: ${r.message}\n`);
+else if (r.reason === "panic") process.stderr.write(`\ncli: kernel panic: ${r.message}\n`);
+else process.stderr.write(`\ncli: kernel ${r.reason}\n`);
+process.exit(r.code);

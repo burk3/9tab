@@ -1,0 +1,22 @@
+# Kernel configuration for 9back (9front mkdevc syntax; read by tools/build.mjs).
+# dev: the device NAME is port/devNAME.c or wasm/devNAME.c; extra words name
+# further source files.  misc: arch or port source files (uartX is a PhysUart).
+dev
+	root
+	cons
+	env
+	pipe
+	proc
+	mnt
+	srv
+	shr
+	dup
+	uart
+
+link
+
+misc
+	uartwasm
+
+port
+	int cpuserver = 0;
