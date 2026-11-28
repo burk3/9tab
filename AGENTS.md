@@ -22,9 +22,11 @@ something it states, change the statement in the same piece of work.
 | `sys/` | Forked 9front sources that we build, at their 9front paths (`sys/src/9/port`, `sys/src/9/ip`, `sys/src/libc`, `sys/include`, ...). Copy a file from `reference/9front` only when the build needs it, then edit in place. |
 | `sys/src/9/wasm/` | The new architecture (the analogue of `sys/src/9/arm64`): `main.c`, `mmu.c`, `trap.c`, `clock.c`, device glue, `mem.h`, `dat.h`, `fns.h`, kernel config. |
 | `wasm/include/` | `u.h`, `ureg.h` for building the kernel with clang (objtype `wasm`). |
+| `wasm/rt/` | The clang/wasm runtime the kernel links: SjLj support (`__wasm_setjmp`/`__wasm_longjmp`, the `__c_longjmp` tag), `__stack_pointer` access and `proc_entry` (`stack.S`), compiler-rt bits. |
 | `emu/` | kwemu, copied from `reference/unkernel` (`src/`, `include/kw_emu.h`, a trimmed `build.zig`). Keep changes minimal and listed in `emu/CHANGES.md`. |
 | `host/` | The JavaScript runtime: plain ESM `.mjs`, no build step, no dependencies, runs unchanged in Node and browsers. |
 | `web/` | The browser page(s). Static files, no bundler. |
+| `server/` | The hub server (static site + per-grid ethernet switch over WebSocket). Node `.mjs`, no dependencies. |
 | `tools/` | Build and image tools, Node `.mjs` scripts. |
 | `test/` | Tests, `node --test`. |
 | `vendor/` | Gitignored: downloaded toolchains, the 9front arm64 userland seed, anything fetched. |
@@ -80,10 +82,50 @@ something it states, change the statement in the same piece of work.
     channel device, from an in-memory tree loaded from a root image. The
     kernel's own `#/` carries only what is needed to mount it.
 11. **Network**: a virtual ethernet device per node; the host forwards
-    frames over a hub (`BroadcastChannel` between tabs and workers). The
-    grid runs 9front's real IP stack and protocols on top.
+    raw frames through an *ether port* (`send(frame)`, `onframe`, `mac`,
+    `close()`), and the kernel never knows which transport is behind it.
+    Two transports implement the port: `BroadcastChannel` (tabs and
+    workers of one browser, no server at all) and a WebSocket to the hub
+    server's learning switch (any device that can open the page). The grid
+    runs 9front's real IP stack and protocols on top; addresses come from
+    9front's own DHCP server on the grid's first node, not from the host.
 12. **Userland**: unmodified 9front arm64 binaries, taken from an official
     9front release (the seed in `vendor/`), later rebuildable inside 9back.
+
+## Grid and join
+
+The model is tabernetes' "open a page, become a node", done the Plan 9
+way: the cluster is not on a server, it is in the tabs.
+
+- **A grid** has a random id and one *first node*: the tab that created
+  it. The first node is the grid's auth server, file server and DHCP
+  server (`10.9.0.1`); it is the only node that loads the root image.
+- **Joining** is opening the join URL, which is what the grid page's QR
+  code encodes: `<origin>/join#grid=<id>&key=<secret>&role=<cpu|term>`.
+  Everything after `#` stays in the browser. A joining node downloads only
+  the kernel, gets its address by DHCP, and boots diskless from the first
+  node (`nobootprompt=tcp`), with its factotum key derived from `key`, so
+  nobody types anything. A phone that scans the code is a node seconds
+  later.
+- **The hub server** (`server/hub.mjs`, Node, no dependencies) is
+  deliberately dumb: it serves the static site (`web/`, `host/`, `build/`)
+  and runs one learning ethernet switch per grid id over WebSocket. It
+  holds no cluster state beyond who is connected. With no hub server (the
+  site on any static host), grids still work between tabs of one browser
+  over `BroadcastChannel`.
+- **Hub protocol** (`GET /ether/<grid>`, WebSocket): a binary message is
+  one ethernet frame (14..1514 bytes), switched by destination MAC, flooded
+  when unknown, broadcast or multicast, never echoed to its sender. A text
+  message is JSON control: the node sends `{"t":"hello","mac","name","role","device":{...}}`
+  after connecting and whenever those change; the hub sends every node
+  `{"t":"peers","peers":[{id,mac,name,role,device,since}]}` on every change.
+  The hub pings every 5 s and drops a socket that misses 15 s.
+  `GET /api/grid/<grid>` returns the same peers list as JSON.
+- **Node pages** behave like good tabs: screen wake lock while visible,
+  rejoin with backoff when the socket drops or the page becomes visible
+  again, a `bye` on `pagehide`. Every node page shows its own console and
+  the shared grid view (who is here, role, address, device), fed by the
+  peers list (hub) or a presence channel (`BroadcastChannel`).
 
 ## Host interface
 
@@ -118,6 +160,26 @@ Exports:
 
 IRQ bits: 0 console input. Later devices take the next free bit and add a row here.
 
+Switches resolve promises, so a kernel that never idles would run on
+microtasks alone; the host therefore resumes the next stack from a
+macrotask at least every 20 ms (`YIELDMS` in `host/kernel.mjs`), and the
+kernel takes interrupts and timers on every pass through the scheduler
+stack and in idle (nothing else delivers them).
+
+JIT host (only when the kernel links `build/kwemu-jit.o`; import module
+`unkernel`, kwemu's name for it; owned by `host/jit.mjs`, `createJitHost`;
+contract in `emu/KERNEL.md`). The module must then also export its
+function table as `__indirect_function_table` (`wasm-ld --export-table`),
+whose 1024 kwemu stub entries are the JIT's slots; the table never grows.
+Exception to the no-`i64` rule: `ptr` and `len` here are wasm64 pointers
+and sizes, `i64`, so JS receives BigInt.
+
+| Import | Suspending | Signature | Does |
+| --- | --- | --- | --- |
+| `kw_host_jit_caps` | no | `() -> i32` | Capability bits, asked by `kw_cpu_init`: 0 JIT available, 2 eager (tests only), 3 shared memory, 4 the table is offered to modules as `env.table`, 5 the engine compiles fixed-width SIMD. 0: kwemu only interprets. |
+| `kw_host_jit_compile` | no | `(ptr: i64, len: i64, slot: i32, flags: i32) -> i32` | Compile the `len`-byte wasm module at `ptr` (imports `env.memory`, `env.table`; exports `f`), install `f` in table slot `slot`; flags bit 0: call `f(0n,0n,0n,0n)` once first. 0 installed, -1 failed (slot untouched); never throws. |
+| `kw_host_jit_free` | no | `(slot: i32)` | Put back the stub the slot held before its first compile. |
+
 Later tables (9P channel device, ethernet, framebuffer/input) are added by
 the work that introduces them, in this section, before the code is written.
 
@@ -133,6 +195,50 @@ node --test test/               # tests
 if it exists, else `zig` on PATH. The build must work on Windows (Git Bash
 or PowerShell), Linux and macOS: no `make`, no shell-only scripts, no
 symlinks, LF line endings everywhere.
+
+The kernel configuration is `sys/src/9/wasm/9back` (9front `mkdevc`
+syntax); `tools/build.mjs` generates `build/gen/conf.c`, `errstr.h` and
+`systab.h` from it and from the forked sources. Adding a device is one line
+under `dev` plus its `devX.c`. Extra compiler flags: `CFLAGS` in the
+environment. Toolchain: zig 0.17.1 (clang 22).
+
+## Dialect
+
+Plan 9 C changes made in the forked sources so that clang builds them
+(apply the same patterns to new files):
+
+- **Embedded structs.** clang (`-fms-extensions`) has anonymous members but
+  neither Plan 9's outer-to-embedded pointer conversion nor naming the
+  member by its type. Locks are named members, `Lock Lock;` (also `QLock`,
+  `RWLock`, `Rendez`), passed as `lock(&x->Lock)`, `&x.QLock`. Embeddings
+  whose fields are also used directly keep both views:
+  `union { Ref; Ref Ref; };` (also `Timer`, `Chachastate`, `Link`, `Ent`,
+  pool's `Bhdr`), so `c->ref` and `incref(&c->Ref)` both work. Field names
+  that collided through two anonymous levels get an explicit field
+  (`Proc.pc`, which Plan 9 C resolved to the Timer's lock pc).
+- **No indirect-call mismatches.** Never cast a function pointer; make the
+  function's type match (`_proctrace` takes `int`, not `Tevent`), or
+  call through a trampoline (`addclock0link`'s `void(void)` function is
+  `Timer.ta`, called by `clock0link`).
+- **long literals.** `L`/`UL` suffixes are dropped (`~0UL` is 64 bits
+  to clang, so `ulong x != ~0UL` was always true); `LL` stays.
+- **Pointers and integers.** Casts between pointers and 32-bit types go
+  through `uintptr`: `(void*)(uintptr)n`, `(ulong)(uintptr)p`.
+- **Header definitions.** No tentative definitions in headers (wasm has
+  no common symbols): `extern` there, one definition in a `.c`
+  (`kmesg`, `swapalloc`, `screenputs`, ...).
+- **Absolute includes** become relative (`"../../libc/9syscall/sys.h"`);
+  generated headers come from `build/gen` (`"systab.h"`).
+- **Labels.** `waserror()` is `setjmp` on `Proc.errlab[i].jb` (macros in
+  `fns.h`, so the label is in the caller's frame); `Label` has no sp/pc.
+  `setlabel`/`gotolabel` exist only for that.
+- **Image symbols.** `etext`/`edata`/`end` do not exist; use wasm-ld's
+  `__data_end` and `__heap_base`. `getcallerpc` returns 0.
+- **No preemption.** Code that waits for a clock interrupt to stop a
+  loop must not spin (random.c takes its seed from `hwrandbuf`); a
+  contended `lock`/`ilock` can never be released, so it panics.
+  Kprocs end with `pexit("", 1)`: returning leaves them `Broken`
+  (as on 9front). A nil store does not fault.
 
 ## Rules for workers
 
