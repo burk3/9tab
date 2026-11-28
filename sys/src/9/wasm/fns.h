@@ -22,6 +22,7 @@ HOSTIMPORT(host_conf)	int	host_conf(u32int, u32int);
 /* IRQ word bits (hostirq) */
 enum {
 	IRQcons	= 1<<0,
+	IRQether	= 1<<2,
 };
 extern u32int hostirqs;
 
@@ -65,6 +66,9 @@ extern void hostrandom(void*, ulong);
 extern void uartconsinit(void);
 extern void uartwasmintr(void);
 
+/* etherwasm.c */
+extern void etherwasmintr(void);
+
 /* main.c */
 extern char *getconf(char *name);
 extern void setconfenv(void);
@@ -73,6 +77,7 @@ extern void bootargsinit(void);
 extern int isaconfig(char*, int, ISAConf*);
 extern void links(void);
 extern void selftest(void);
+extern void selftestip(void);
 
 /* trap/mmu/fpu: the user-mode milestone (stubs.c for now) */
 extern void trapinit(void);

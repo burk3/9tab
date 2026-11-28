@@ -1,6 +1,8 @@
 # Kernel configuration for 9back (9front mkdevc syntax; read by tools/build.mjs).
 # dev: the device NAME is port/devNAME.c or wasm/devNAME.c; extra words name
-# further source files.  misc: arch or port source files (uartX is a PhysUart).
+# further source files (in wasm/, port/ or ip/).  link: NAMElink() is called
+# at boot.  ip: protocols, NAMEinit(Fs*) in ipprotoinit[].  misc: arch or
+# port source files (uartX is a PhysUart).
 dev
 	root
 	cons
@@ -11,12 +13,29 @@ dev
 	srv
 	shr
 	dup
+	ether	netif
+	ip	arp chandial ip ipv6 ipaux iproute netlog nullmedium pktmedium inferno
 	uart
 
 link
+	etherwasm
+	ethermedium
+	loopbackmedium
+	netdevmedium
+
+ip
+	tcp
+	udp
+	il
+	ipifc
+	icmp
+	icmp6
+	igmp
+	ipmux
 
 misc
 	uartwasm
+	selftestip
 
 port
 	int cpuserver = 0;

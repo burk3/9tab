@@ -109,9 +109,9 @@ _Noreturn void
 schedinit(void)
 {
 	for(;;){
+		procstopped();	/* first: a wakeup must not see the stopped Proc as up */
 		hostpoll();
 		clockpoll();
-		procstopped();
 		sched();
 	}
 }

@@ -34,6 +34,8 @@ hostpoll(void)
 	m->intr++;
 	if(b & IRQcons)
 		uartwasmintr();
+	if(b & IRQether)
+		etherwasmintr();
 	splx(s);
 }
 

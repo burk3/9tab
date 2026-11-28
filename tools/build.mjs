@@ -31,6 +31,7 @@ const BOOTSTACK = 64 * 1024;
 const CONF = "9back";
 const ARCH = "sys/src/9/wasm";
 const PORT = "sys/src/9/port";
+const IP = "sys/src/9/ip";
 
 const args = process.argv.slice(2);
 const verbose = args.includes("-v");
@@ -89,12 +90,13 @@ const LIBC = {
 	fmt: "dofmt errfmt fltfmt fmt fmtprint fmtquote fmtrune fmtstr fmtvprint seprint smprint snprint sprint vseprint vsmprint vsnprint",
 	"9sys": "convD2M convM2D convM2S convS2M fcallfmt",
 };
+const LIBIP = "classmask eipfmt ipaux parseether parseip ptclbsum";
 const LIBSEC = "chacha chachablock sha2_128 sha2_64 sha2block128 sha2block64";
 
-/** Parse the conf file: sections dev, link, misc, port (9front mkdevc syntax). */
+/** Parse the conf file: sections dev, link, ip, misc, port (9front mkdevc syntax). */
 function readconf() {
 	const text = fs.readFileSync(path.join(ROOT, ARCH, CONF), "utf8");
-	const conf = { dev: [], link: [], misc: [], port: [] };
+	const conf = { dev: [], link: [], ip: [], misc: [], port: [] };
 	let sect = null;
 	for (const line of text.split("\n")) {
 		if (/^\s*$/.test(line) || /^#/.test(line)) continue;
@@ -107,7 +109,7 @@ function readconf() {
 }
 
 function srcfor(name) {
-	for (const d of [ARCH, PORT]) {
+	for (const d of [ARCH, PORT, IP]) {
 		const f = `${d}/${name}.c`;
 		if (fs.existsSync(path.join(ROOT, f))) return f;
 	}
@@ -140,6 +142,15 @@ function genconf() {
 		if (m.startsWith("uart")) physuart.push(m.slice(4) + "physuart");
 	}
 	c += "void ramdiskinit(void)\n{\n}\n\n";
+	if (conf.ip.length) {
+		c += `#include "../ip/ip.h"\n`;
+		for (const [p, ...extra] of conf.ip) {
+			files.add(srcfor(p));
+			for (const e of extra) files.add(srcfor(e));
+			c += `extern void ${p}init(Fs*);\n`;
+		}
+		c += "void (*ipprotoinit[])(Fs*) = {\n" + conf.ip.map(([p]) => `\t${p}init,\n`).join("") + "\tnil,\n};\n\n";
+	}
 	if (conf.dev.some(([d]) => d === "uart")) {
 		for (const p of physuart) c += `extern PhysUart ${p};\n`;
 		c += "PhysUart* physuart[] = {\n" + physuart.map((p) => `\t&${p},\n`).join("") + "\tnil,\n};\n\n";
@@ -302,9 +313,10 @@ async function main() {
 		.map((f) => cjob(`wasm/rt/${f}`, "rt", LINC));
 	const libcjobs = Object.entries(LIBC).flatMap(([d, l]) => l.split(" ").map((f) =>
 		cjob(`sys/src/libc/${d}/${f}.c`, "libc", d === "fmt" ? [...LINC, "-I", "sys/src/libc/fmt"] : LINC)));
+	const libipjobs = LIBIP.split(" ").map((f) => cjob(`sys/src/libip/${f}.c`, "libip", LINC));
 	const libsecjobs = LIBSEC.split(" ").map((f) => cjob(`sys/src/libsec/port/${f}.c`, "libsec", [...LINC, "-I", "sys/src/libmp/port"]));
 
-	const all = [...kjobs, ...rtjobs, ...libcjobs, ...libsecjobs];
+	const all = [...kjobs, ...rtjobs, ...libcjobs, ...libsecjobs, ...libipjobs];
 	const r = await compile(all);
 	if (r.failed) {
 		console.error(`build: ${r.failed} of ${r.n} compiles failed`);
@@ -312,6 +324,7 @@ async function main() {
 	}
 	const libc = await archive("libc.a", libcjobs.map((j) => j.obj));
 	const libsec = await archive("libsec.a", libsecjobs.map((j) => j.obj));
+	const libip = await archive("libip.a", libipjobs.map((j) => j.obj));
 	const objs = [...kjobs, ...rtjobs].map((j) => j.obj);
 	// Layout: [0, 64 KiB) unused, data, the boot stack, then __heap_base.
 	const ld = ["wasm-ld", "-m", "wasm64", "--no-entry", "--no-stack-first",
@@ -319,11 +332,11 @@ async function main() {
 		`--initial-memory=${MEMSIZE}`, `--max-memory=${MEMSIZE}`,
 		"--export=kmain", "--export=proc_entry", "--export=hostirq",
 		"--error-limit=0",
-		"-o", OUT, ...objs, libsec, libc];
+		"-o", OUT, ...objs, libip, libsec, libc];
 	const lt = mtime(OUT);
 	let oldld = "";
 	try { oldld = fs.readFileSync(OUT + ".cmd", "utf8"); } catch {}
-	const relink = r.n > 0 || lt < 0 || oldld !== ld.join("\0") || [...objs, libc, libsec].some((o) => mtime(o) > lt);
+	const relink = r.n > 0 || lt < 0 || oldld !== ld.join("\0") || [...objs, libc, libsec, libip].some((o) => mtime(o) > lt);
 	if (relink) {
 		if (verbose) console.log(ZIG, ld.join(" "));
 		const l = await run(ld);

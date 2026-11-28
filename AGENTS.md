@@ -160,6 +160,18 @@ Exports:
 
 IRQ bits: 0 console input. Later devices take the next free bit and add a row here.
 
+Ethernet (`#l0`, `sys/src/9/wasm/etherwasm.c`; host side `boot({ ether })`
+in `host/kernel.mjs`, where `ether` is any ether port). IRQ bit 2: received
+frames are queued. The host queue holds at most 8192 frames (`ETHERQ`; one
+TCP window of 9front's 8 MB is about 5800 frames); beyond that it drops and
+counts (`stats.ether`).
+
+| Import | Suspending | Signature | Does |
+| --- | --- | --- | --- |
+| `host_ether_mac` | no | `(ptr) -> i32` | Copy the port's 6-byte MAC address to `ptr`; 1, or 0 when the host has no ether port (the kernel then has no `#l0`). |
+| `host_ether_send` | no | `(ptr, len)` | Send one frame (14..1514 bytes, no FCS) to the port. |
+| `host_ether_recv` | no | `(ptr, max) -> i32` | Take the oldest queued received frame into the buffer (cut to `max` bytes); returns its length, 0 when the queue is empty. |
+
 Switches resolve promises, so a kernel that never idles would run on
 microtasks alone; the host therefore resumes the next stack from a
 macrotask at least every 20 ms (`YIELDMS` in `host/kernel.mjs`), and the
@@ -224,6 +236,9 @@ Plan 9 C changes made in the forked sources so that clang builds them
   to clang, so `ulong x != ~0UL` was always true); `LL` stays.
 - **Pointers and integers.** Casts between pointers and 32-bit types go
   through `uintptr`: `(void*)(uintptr)n`, `(ulong)(uintptr)p`.
+- **Integer promotion.** A `uchar` or `ushort` shifted into bit 31 is a
+  negative `int`; cast it to `ulong` first when the result is reduced with
+  `%` or indexes a table (`iphash` in `ip/ipaux.c`).
 - **Header definitions.** No tentative definitions in headers (wasm has
   no common symbols): `extern` there, one definition in a `.c`
   (`kmesg`, `swapalloc`, `screenputs`, ...).
@@ -238,7 +253,11 @@ Plan 9 C changes made in the forked sources so that clang builds them
   loop must not spin (random.c takes its seed from `hwrandbuf`); a
   contended `lock`/`ilock` can never be released, so it panics.
   Kprocs end with `pexit("", 1)`: returning leaves them `Broken`
-  (as on 9front). A nil store does not fault.
+  (as on 9front). A nil store does not fault. A kproc woken by another
+  runs only after the waker sleeps, so a producer can fill a queue in one
+  burst: drop before acknowledging, by `qfull` (`ip/il.c`), not after a
+  failed `qpass`. Interrupts and timers run on the scheduler stack with
+  `up == nil` (`schedinit` puts the stopped Proc away first).
 
 ## Rules for workers
 
