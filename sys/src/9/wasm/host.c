@@ -34,6 +34,8 @@ hostpoll(void)
 	m->intr++;
 	if(b & IRQcons)
 		uartwasmintr();
+	if(b & IRQhost9p)
+		host9pintr();
 	splx(s);
 }
 

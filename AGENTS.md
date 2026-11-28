@@ -148,6 +148,10 @@ Imports (module `9back`; all pointers `u32`, `ptr,len` name bytes in kernel memo
 | `host_switch` | **yes** | `(from: i32, to: i32)` | Suspend stack `from`, resume stack `to`; an unstarted `to` is entered through `proc_entry`. |
 | `host_stack_free` | no | `(id: i32)` | Stack `id` will never run again; the host forgets it. |
 | `host_conf` | no | `(ptr, len) -> i32` | Copy the boot configuration (plan9.ini-style `key=value\n` text) into the buffer; returns its full length. |
+| `host_9p_open` | no | `() -> i32` | New connection to the host's 9P server (`fs.connection()` of `boot({ fs })`); returns its id (>= 0), or -1 when the host has no file server. |
+| `host_9p_write` | no | `(conn, ptr, len) -> i32` | Hand one complete T-message (copied once) to `conn`'s `request`. A reply returned at once is queued before this returns; a promised reply is queued when it settles, then IRQ bit 1 is raised; `null` queues nothing. Returns 0, or -1 for a closed or unknown `conn`. |
+| `host_9p_read` | no | `(conn, ptr, len) -> i32` | Move the oldest queued R-message into the buffer and return its length; 0 when none is queued; -1 for a closed or unknown `conn`. A reply longer than `len` is handed out in successive reads (`len` bytes each, then the rest), never merged with the next one. |
+| `host_9p_close` | no | `(conn)` | Drop the connection; replies still to come for it are discarded. |
 
 Exports:
 
@@ -159,6 +163,13 @@ Exports:
 | `hostirq` | | `() -> u32` | Address of the IRQ word (constant). |
 
 IRQ bits: 0 console input. Later devices take the next free bit and add a row here.
+IRQ bit 1: host 9P, a promised reply was queued on some connection (`#Z` wakes its readers).
+
+Host 9P channel device `#Z` (`sys/src/9/wasm/devhost9p.c`, decision 10):
+one file `#Z/9p`; each open is a new connection (`host_9p_open`), a write
+is exactly one well-framed T-message, a read returns one R-message
+(sleeping, interruptibly, until one is queued), close drops the
+connection. It is a 9P transport for `devmnt` like a pipe to a server.
 
 Switches resolve promises, so a kernel that never idles would run on
 microtasks alone; the host therefore resumes the next stack from a
@@ -188,6 +199,8 @@ the work that introduces them, in this section, before the code is written.
 ```sh
 node tools/build.mjs            # everything that is stale -> build/9back.wasm
 node host/cli.mjs               # boot it under Node (Ctrl-] quits)
+node tools/mkseedroot.mjs       # root image from the seed (tools/root.proto; --full) -> build/root.tar.gz
+node host/cli.mjs --root build/root.tar.gz   # ... with that tree served behind #Z
 node --test test/               # tests
 ```
 
@@ -234,6 +247,10 @@ Plan 9 C changes made in the forked sources so that clang builds them
   `setlabel`/`gotolabel` exist only for that.
 - **Image symbols.** `etext`/`edata`/`end` do not exist; use wasm-ld's
   `__data_end` and `__heap_base`. `getcallerpc` returns 0.
+- **Locals across `waserror()`.** A local assigned after `waserror()` and
+  read in its handler is declared `volatile` (clang may hand the handler
+  the value from the time of the setjmp; Plan 9 relied on
+  `saveregisters()`): `namec`'s `c`, `cnew`, `path`.
 - **No preemption.** Code that waits for a clock interrupt to stop a
   loop must not spin (random.c takes its seed from `hwrandbuf`); a
   contended `lock`/`ilock` can never be released, so it panics.

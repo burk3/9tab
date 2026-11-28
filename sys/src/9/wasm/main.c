@@ -189,6 +189,8 @@ init0(void)
 
 	if(getconf("selftest") != nil)
 		selftest();
+	if(getconf("selftest9p") != nil)
+		selftest9p();
 
 	print("init0: user mode is not built yet; proc 0 parks\n");
 	for(;;)

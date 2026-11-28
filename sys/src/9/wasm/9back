@@ -12,6 +12,7 @@ dev
 	shr
 	dup
 	uart
+	host9p	selftest9p
 
 link
 

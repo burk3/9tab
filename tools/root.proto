@@ -1,0 +1,58 @@
+# The "shell node" root image: which members of the 9front arm64 seed
+# tar go in (tools/mkseedroot.mjs; --full takes everything instead).
+#
+# Each rule is "+ glob" (include) or "- glob" (exclude), with paths
+# relative to the root.  The last rule that matches a member decides;
+# a member that no rule matches is left out.  Globs: ** crosses '/',
+# * and ? stay inside one path element, [...] is a class, {a,b,c}
+# expands into one rule per alternative.  A glob ending in '/' matches
+# directories only (a mount point or skeleton directory, without its
+# contents).  The parents of every included member are included too,
+# with their seed modes and owners.
+
+# the directory skeleton and mount points: every top-level directory
+# (bin, boot, dev, env, fd, mnt, n, net, net.alt, proc, root, shr,
+# srv, tmp, ...) and the places programs expect to exist
++ */
++ {arm64/bin,arm64/lib,sys/lib,sys/log,lib/font,sys/include,arm64/include}/
+
+# rc's own files and every rc script (kill, broke, slay, import, rcpu,
+# rimport, 9fs, hget, cpurc, termrc, ...)
++ rc/**
+
+# configuration
++ adm/**
++ cfg/**
++ cron/**
++ lib/ndb/**
++ lib/namespace*
++ lib/keyboard
++ lib/font/bit/{vga,lucm}/**
++ sys/lib/{newuser,rootstub,rootbind,mimetype}
++ sys/lib/{plumb,tls,sysconfig}/**
++ sys/lib/kbmap/us
+
+# skeletons: user glenda, the mail directories
++ usr/glenda/**
++ mail/**/
++ mail/box/glenda/mbox
+
+# init (bootrc execs /$cputype/init), shell and core file utilities,
+# editors, archives, processes
++ arm64/init
++ arm64/bin/{rc,cat,cp,mv,rm,ls,mkdir,echo,date,sleep,test,pwd,bind,mount,unmount,ns}
++ arm64/bin/{cmp,diff,du,wc,sort,uniq,tail,tr,tee,touch,xargs,basename,cleanname,chmod,chgrp}
++ arm64/bin/{file,mtime,read,seq,time,dd,xd,sum,md5sum,sha1sum,crc32,strings,split,join,comm,fmt,p,hoc,ascii,seconds,lock}
++ arm64/bin/{grep,sed,awk,ed,sam,tar,gzip,gunzip,ps}
+
+# 9P, remote access, the web client behind hget
++ arm64/bin/{srv,srvfs,exportfs,ramfs,mntgen,tlsclient,tlssrv,con,aan,telnet,webfs,urlencode,passwd,netkey}
+
+# auth (factotum, the auth server, key tools), ip (ipconfig, dhcpd, ...),
+# ndb (cs, dns), the listeners and the aux pieces scripts call
++ arm64/bin/auth/**
+- arm64/bin/auth/{acmed,asaudit,asn12rsa,asn1dump,box,fgui,httpauth,pemdecode,pemencode,rsa2asn1,rsa2csr,rsa2jwk,rsa2x509,rsafill,ssh2rsa,uniq,x5092pub}
++ arm64/bin/ip/{ipconfig,dhcpd,dhcpclient,dhcpleases,linklocal,ping,traceroute,rexexec,telnetd,tftpd,udpecho,hogports}
++ arm64/bin/ndb/**
+- arm64/bin/ndb/{dnsdebug,dnsgetip}
++ arm64/bin/aux/{listen,listen1,getflags,usage,stub,9pcon,timesync,rdwr,write,data2s,lines}

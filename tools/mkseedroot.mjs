@@ -1,0 +1,194 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+/**
+ * Make a 9back root image from the 9front arm64 seed tar.
+ *
+ *   node tools/mkseedroot.mjs [--full] [--seed seed.tar] [--proto file] [-o out.tar[.gz]]
+ *
+ * The default is the "shell node" set chosen by tools/root.proto
+ * (its header states the rule syntax); --full takes every member.
+ * The seed is --seed, else $SEED, else S:/src/9back/vendor/seed/9front-arm64.tar
+ * (vendor/seed/9front-arm64.tar of the main checkout). Members keep
+ * the seed's modes, owners and mtimes (read and written with
+ * host/tar.mjs). Output: -o, default build/root.tar.gz
+ * (build/root-full.tar.gz with --full); a .gz name is gzip -9 with
+ * the header OS byte 255, as tools/mkroot.mjs writes. Prints the
+ * member counts and the uncompressed and gzip sizes.
+ */
+
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { untar, tar } from '../host/tar.mjs';
+import { globRe } from './mkroot.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+export const DEFAULT_SEED = 'S:/src/9back/vendor/seed/9front-arm64.tar';
+export const DEFAULT_PROTO = join(ROOT, 'tools', 'root.proto');
+
+/** The seed path: explicit, $SEED, the main checkout's vendor/, this tree's vendor/. */
+export function seedPath(explicit) {
+	if (explicit) return explicit;
+	if (process.env.SEED) return process.env.SEED;
+	const local = join(ROOT, 'vendor', 'seed', '9front-arm64.tar');
+	if (!existsSync(DEFAULT_SEED) && existsSync(local)) return local;
+	return DEFAULT_SEED;
+}
+
+/**
+ * Expand {a,b} alternatives (not nested) into separate globs.
+ * @param {string} g @returns {string[]}
+ */
+function braces(g) {
+	const i = g.indexOf('{');
+	if (i < 0) return [g];
+	const j = g.indexOf('}', i);
+	if (j < 0) throw new Error(`unbalanced { in ${g}`);
+	return g.slice(i + 1, j).split(',').flatMap((alt) => braces(g.slice(0, i) + alt + g.slice(j + 1)));
+}
+
+/**
+ * @typedef {{ include: boolean, dirOnly: boolean, re: RegExp, text: string }} Rule
+ * @param {string} text  proto file contents
+ * @returns {Rule[]}
+ */
+export function parseProto(text) {
+	/** @type {Rule[]} */
+	const rules = [];
+	let ln = 0;
+	for (const raw of text.split(/\r?\n/)) {
+		ln++;
+		const line = raw.replace(/#.*/, '').trim();
+		if (line === '') continue;
+		const m = /^([+-])\s*(\S+)$/.exec(line);
+		if (!m) throw new Error(`proto:${ln}: expected '+ glob' or '- glob'`);
+		for (let g of braces(m[2].replace(/^\/+/, ''))) {
+			const dirOnly = g.endsWith('/');
+			if (dirOnly) g = g.slice(0, -1);
+			rules.push({ include: m[1] === '+', dirOnly, re: globRe(g), text: m[0] });
+		}
+	}
+	return rules;
+}
+
+/**
+ * @param {Rule[]} rules @param {string} name @param {boolean} isdir
+ */
+function chosen(rules, name, isdir) {
+	let inc = false;
+	for (const r of rules)
+		if ((!r.dirOnly || isdir) && r.re.test(name)) inc = r.include;
+	return inc;
+}
+
+/**
+ * Select seed members.
+ * @param {Uint8Array} seed  the seed tar
+ * @param {{ full?: boolean, rules?: Rule[] }} opts
+ * @returns {{ entries: import('../host/tar.mjs').TarInput[], files: number, dirs: number, bytes: number, skipped: string[] }}
+ */
+export function selectSeed(seed, opts) {
+	const rules = opts.rules ?? parseProto(readFileSync(DEFAULT_PROTO, 'utf8'));
+	/** @type {Map<string, import('../host/tar.mjs').TarEntry>} */
+	const dirs = new Map();
+	/** @type {Set<string>} */
+	const want = new Set();
+	/** @type {import('../host/tar.mjs').TarEntry[]} */
+	const order = [];
+	const skipped = [];
+	for (const e of untar(seed)) {
+		if (e.type !== 'file' && e.type !== 'dir') { skipped.push(e.name); continue; }
+		if (e.name === '') continue;
+		if (e.type === 'dir') dirs.set(e.name, e);
+		order.push(e);
+		if (!opts.full && !chosen(rules, e.name, e.type === 'dir')) continue;
+		want.add(e.name);
+		/* implied parents */
+		for (let p = e.name; (p = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '') !== '';)
+			want.add(p);
+	}
+	const res = { entries: /** @type {import('../host/tar.mjs').TarInput[]} */ ([]), files: 0, dirs: 0, bytes: 0, skipped };
+	/** @type {Set<string>} */
+	const emitted = new Set();
+	/** @param {string} name */
+	const emitDir = (name) => {
+		if (emitted.has(name)) return;
+		const parent = name.includes('/') ? name.slice(0, name.lastIndexOf('/')) : '';
+		if (parent) emitDir(parent);
+		emitted.add(name);
+		const d = dirs.get(name);
+		res.entries.push({ name, type: 'dir', mode: d ? d.mode & 0o777 : 0o775, uid: d?.uid ?? 'sys', gid: d?.gid ?? 'sys', mtime: d?.mtime ?? 0 });
+		res.dirs++;
+	};
+	for (const e of order) {
+		if (!want.has(e.name)) continue;
+		if (e.type === 'dir') { emitDir(e.name); continue; }
+		const parent = e.name.includes('/') ? e.name.slice(0, e.name.lastIndexOf('/')) : '';
+		if (parent) emitDir(parent);
+		res.entries.push({ name: e.name, type: 'file', mode: e.mode & 0o777, uid: e.uid, gid: e.gid, mtime: e.mtime, data: e.data });
+		res.files++;
+		res.bytes += e.data.length;
+	}
+	return res;
+}
+
+/** @param {Uint8Array} img */
+export function gzip9(img) {
+	const gz = new Uint8Array(gzipSync(img, { level: 9 }));
+	gz[9] = 0xff;	/* OS: unknown, not the build host's */
+	return gz;
+}
+
+/**
+ * The root image as a tar.
+ * @param {{ seed?: string, full?: boolean, proto?: string }} [opts]
+ */
+export function mkseedroot(opts = {}) {
+	const seed = new Uint8Array(readFileSync(seedPath(opts.seed)));
+	const rules = opts.full ? [] : parseProto(readFileSync(opts.proto ?? DEFAULT_PROTO, 'utf8'));
+	const sel = selectSeed(seed, { full: opts.full, rules });
+	return { ...sel, tar: tar(sel.entries) };
+}
+
+const MiB = (n) => `${(n / 1048576).toFixed(1)} MiB`;
+
+/** @param {string[]} argv */
+function main(argv) {
+	/** @type {{ seed?: string, full?: boolean, proto?: string }} */
+	const opts = {};
+	let out;
+	for (let i = 0; i < argv.length; i++) {
+		const a = argv[i];
+		const val = () => {
+			if (i + 1 >= argv.length) throw new Error(`${a} needs a value`);
+			return argv[++i];
+		};
+		if (a === '--full') opts.full = true;
+		else if (a === '--seed') opts.seed = val();
+		else if (a === '--proto') opts.proto = val();
+		else if (a === '-o') out = val();
+		else {
+			process.stderr.write('usage: node tools/mkseedroot.mjs [--full] [--seed seed.tar] [--proto file] [-o out.tar[.gz]]\n');
+			process.exit(2);
+		}
+	}
+	out ??= join(ROOT, 'build', opts.full ? 'root-full.tar.gz' : 'root.tar.gz');
+	const t0 = Date.now();
+	const r = mkseedroot(opts);
+	const gz = gzip9(r.tar);
+	mkdirSync(dirname(resolve(out)), { recursive: true });
+	writeFileSync(out, /\.(t?gz)$/.test(out) ? gz : r.tar);
+	process.stdout.write(`mkseedroot: ${opts.full ? 'full' : 'shell node'} root: ${r.files} files, ${r.dirs} directories, ` +
+		`${MiB(r.bytes)} of file data; tar ${r.tar.length} bytes (${MiB(r.tar.length)}), gzip ${gz.length} bytes (${MiB(gz.length)}) -> ${out}` +
+		`${r.skipped.length ? `; skipped ${r.skipped.length} links/specials` : ''} (${((Date.now() - t0) / 1000).toFixed(1)} s)\n`);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+	try {
+		main(process.argv.slice(2));
+	} catch (e) {
+		process.stderr.write(`mkseedroot: ${/** @type {Error} */ (e).message}\n`);
+		process.exit(1);
+	}
+}
