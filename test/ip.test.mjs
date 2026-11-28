@@ -16,7 +16,8 @@ import { createLoopHub } from "../host/ether.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WASM = path.join(ROOT, "build", "9back.wasm");
-const PARK = "init0: user mode is not built yet; proc 0 parks";
+/** rc on the console (boot key kbdfs=0: the raw uart) */
+const PROMPT = "% ";
 const IDLEMS = 2000;
 
 /** @param {number} ms */
@@ -122,6 +123,7 @@ async function start(o) {
 			reject(new Error(`kernel exited: ${r.reason} ${r.message ?? ""}\n${text}`));
 		});
 	});
+	reached.catch(() => {});	/* stopping a kernel that never got there is no error */
 	return { k, reached, text: () => text.replace(/\r\n/g, "\n") };
 }
 
@@ -135,29 +137,33 @@ async function idleRate(k, ms) {
 
 let baseline = { idles: 0, switches: 0 };
 
-test("no ether port: no #l0, one line", async () => {
-	const n = await start({ conf: "console=0\n", until: (t) => t.includes(PARK) });
+test("no ether port: no #l0, one line", async (t) => {
+	const n = await start({ conf: "console=0\nkbdfs=0\n", until: (s) => s.endsWith(PROMPT) });
+	t.after(() => n.k.stop());
 	await n.reached;
 	const out = n.text();
 	const lines = out.split("\n").filter((l) => /#l0|ether/.test(l));
 	assert.deepEqual(lines, ["#l0: wasm: the host has no ether port; no interface"]);
 	baseline = await idleRate(n.k, IDLEMS);
 	console.log(`# idle without the stack: ${baseline.idles.toFixed(0)} host wakeups/s, ${baseline.switches.toFixed(0)} switches/s`);
-	n.k.stop();
 });
 
-test("two kernels: arp, icmp, udp, tcp, il over #l0", async () => {
+test("two kernels: arp, icmp, udp, tcp, il over #l0", async (t) => {
 	const hub = createLoopHub();
+	const nodes = [];
+	t.after(() => {
+		for (const n of nodes) n.k.stop();
+		hub.close();
+	});
 	const m = mangler();
 	const ports = [hub.open(), hub.open()];
 	const ethers = ports.map((p) => mangled(p, m));
 	const done = (t) => t.includes("selftestip: done,");
 	/** @type {Record<string, number>} host queue drops when lossy mode started/stopped */
 	const marks = {};
-	const nodes = [];
 	for (const i of [0, 1]) {
 		nodes.push(await start({
-			conf: `console=0\nselftestip=${i + 1}\n`,
+			conf: `console=0\nkbdfs=0\nselftestip=${i + 1}\n`,
 			ether: ethers[i],
 			until: done,
 			onLine(l) {
@@ -175,8 +181,6 @@ test("two kernels: arp, icmp, udp, tcp, il over #l0", async () => {
 	}
 	const settled = await Promise.allSettled(nodes.map((n) => n.reached));
 	if (settled.some((s) => s.status === "rejected")) {
-		for (const n of nodes) n.k.stop();
-		hub.close();
 		assert.fail(settled.map((s, i) => `node ${i + 1}: ${s.status === "rejected" ? s.reason.message : "ok\n" + nodes[i].text()}`).join("\n"));
 	}
 	const [o1, o2] = nodes.map((n) => n.text());
@@ -229,6 +233,4 @@ test("two kernels: arp, icmp, udp, tcp, il over #l0", async () => {
 		console.log(`# node ${i + 1} idle with the stack up: ${r.idles.toFixed(0)} host wakeups/s, ${r.switches.toFixed(0)} switches/s (without the stack: ${baseline.idles.toFixed(0)}, ${baseline.switches.toFixed(0)})`);
 		assert.ok(r.idles < 400 && r.switches < 400, `node ${i + 1} does not idle: ${JSON.stringify(r)}`);
 	}
-	for (const n of nodes) n.k.stop();
-	hub.close();
 });

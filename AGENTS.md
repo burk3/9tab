@@ -300,7 +300,11 @@ Plan 9 C changes made in the forked sources so that clang builds them
   runs only after the waker sleeps, so a producer can fill a queue in one
   burst: drop before acknowledging, by `qfull` (`ip/il.c`), not after a
   failed `qpass`. Interrupts and timers run on the scheduler stack with
-  `up == nil` (`schedinit` puts the stopped Proc away first).
+  `up == nil` (`schedinit` puts the stopped Proc away first). The host's
+  timers are coarse (15.6 ms on Windows) and `timerintr` runs `hzclock`
+  once per pass, so `clockpoll` sets `m->ticks` from `fastticks`; code
+  that measures from tick 0 sees a kernel that is milliseconds old, not
+  seconds (`ip/ethermedium.c` sends the first ARP request at once).
 - **Locals across waserror().** Plan 9 compilers keep locals in memory, and
   9front code sets locals after `waserror()` and reads them in the
   handler or after `poperror()`; under clang -O2 the handler sees their

@@ -91,6 +91,13 @@ clockpoll1(Ureg *ureg)
 	m->inclock = 1;
 	m->intr++;
 	timerintr(ureg, 0);
+	/*
+	 * timerintr calls hzclock once however many periods passed;
+	 * the host's timers are coarse (15.6 ms on Windows), so keep
+	 * m->ticks (NOW, TK2MS, seconds) on real time.
+	 */
+	if((long)(fastticks(nil)/(Freq/HZ) + 1 - m->ticks) > 0)
+		m->ticks = fastticks(nil)/(Freq/HZ) + 1;
 	m->inclock = 0;
 	splx(s);
 }

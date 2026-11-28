@@ -265,8 +265,11 @@ etherbwrite(Ipifc *ifc, Block *bp, int version, uchar *ip, Routehint *rh)
 		/* check for broadcast or multicast */
 		bp = multicastarp(er->f, a, mac, rh);
 		if(bp == nil){
-			/* don't do anything if it's been less than a second since the last */
-			if(a->utime - a->ctime < RETRANS_TIMER){
+			/*
+			 * don't do anything if it's been less than a second since the last;
+			 * ctime 0 is a new entry: ask now, even within a second of boot
+			 */
+			if(a->ctime != 0 && a->utime - a->ctime < RETRANS_TIMER){
 				arprelease(er->f->arp, a);	/* unlocks arp */
 				return;
 			}
