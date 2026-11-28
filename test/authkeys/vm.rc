@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: MIT
+# Run by test/authkeys.vm.test.mjs inside the 9front arm64 VM (tools/p9vm.mjs),
+# as glenda (hostowner), cwd = the unpacked input: nvram blobs, keys,
+# vars.rc (DOM, PW_<user>, USERS, REFUSERS, FKEYS, AUTHUSERS), nvread.c,
+# authtest.c, mkref.c.
+# Output: console transcript (## sections) and files in $p9outdir.
+
+. ./vars.rc
+here=`{pwd}
+fn say { echo; echo '##' $* }
+
+say compile
+objtype=arm64
+for(p in nvread authtest mkref){
+	7c -FTVw $p.c && 7l -o $p $p.7 || exit 'compile '^$p
+}
+
+# 1. readnvram on our blobs (flag 0: never prompts)
+for(f in nvram nv.badid nv.baddom nv.badmach nv.badaes nv.short nv.missing){
+	say nvread $f
+	nvram=$here/$f ./nvread </dev/null >[2=1]
+	echo 'status='^$"status
+}
+
+cp nvram /tmp/nvram
+cp keys /tmp/keys
+nvram=/tmp/nvram
+# keyfs and factotum -S prompt on /dev/cons when readnvram fails: stop here instead
+./nvread >/dev/null </dev/null || exit 'nvram unreadable'
+
+# 2. reference key database written by 9front's own keyfs, the users
+#    installed as auth/changeuser does (mkref.c: libauthsrv passtokey, then
+#    the key/aeskey/expire files)
+@{
+	rfork n
+	say keyfs reference
+	rm -f /tmp/refkeys
+	auth/keyfs -m /mnt/keys /tmp/refkeys </dev/null >[2=1]
+	for(u in $REFUSERS){
+		say mkref $u
+		v=PW_$u
+		./mkref /mnt/keys $u $$v
+		echo status `{cat /mnt/keys/$u/status} expire `{cat /mnt/keys/$u/expire}
+		cp /mnt/keys/$u/aeskey $p9outdir/ref.$u.aeskey
+		cp /mnt/keys/$u/pakhash $p9outdir/ref.$u.pakhash
+		cp /mnt/keys/$u/key $p9outdir/ref.$u.key
+	}
+	cp /tmp/refkeys $p9outdir/refkeys
+	unmount /mnt/keys
+}
+
+# 3. our key database: keyfs reads it with the machine key from our nvram,
+#    then authsrv serves dp9ik from it and factotum (-S, our nvram) uses it.
+@{
+	rfork n
+	say keyfs ours
+	auth/keyfs -m /mnt/keys /tmp/keys </dev/null >[2=1]
+	echo 'status='^$"status
+	ls /mnt/keys
+	for(u in $USERS){
+		echo user $u status `{cat /mnt/keys/$u/status} expire `{cat /mnt/keys/$u/expire} warnings `{cat /mnt/keys/$u/warnings}
+		cp /mnt/keys/$u/aeskey $p9outdir/ours.$u.aeskey >[2]/dev/null || echo $u aeskey unreadable: `{cat /mnt/keys/$u/aeskey >[2=1]}
+		cp /mnt/keys/$u/pakhash $p9outdir/ours.$u.pakhash >[2]/dev/null
+	}
+	for(u in $REFUSERS){
+		if(cmp $p9outdir/ours.$u.pakhash $p9outdir/ref.$u.pakhash && cmp $p9outdir/ours.$u.aeskey $p9outdir/ref.$u.aeskey)
+			echo $u aeskey+pakhash identical to 9front reference
+		if not
+			echo $u DIFFERS from 9front reference
+	}
+
+	say network
+	ip/ipconfig loopback /dev/null 127.1 /128 >[2=1]
+	cat /net/ipselftab
+	echo 'authdom='^$DOM^' auth=127.0.0.1' >>/lib/ndb/local
+	echo -n refresh >/net/cs
+	ndb/query authdom $DOM auth
+	echo 'net!127.0.0.1!ticket' | ndb/csquery
+
+	say authsrv
+	aux/listen1 -t 'tcp!127.0.0.1!567' /bin/auth/authsrv -N >[2=1] &
+	sleep 1
+	cat /net/tcp/*/local >[2]/dev/null | grep -s '!567' && echo listening on 567
+
+	say factotum -S
+	auth/factotum -S </dev/null >[2=1]
+	echo 'status='^$"status
+	cat /dev/hostowner; echo
+	for(u in $FKEYS){
+		v=PW_$u
+		echo 'key proto=dp9ik dom='^$DOM^' user='^$u^' !password='^$$v >/mnt/factotum/ctl
+	}
+	grep dp9ik /mnt/factotum/ctl
+
+	for(u in $AUTHUSERS){
+		say authtest $u
+		./authtest $DOM $u </dev/null >[2=1]
+		echo 'status='^$"status
+	}
+
+	say authtest alice wrong password
+	echo 'delkey proto=dp9ik dom='^$DOM^' user=alice' >/mnt/factotum/ctl
+	echo 'key proto=dp9ik dom='^$DOM^' user=alice !password=not'^$PW_alice >/mnt/factotum/ctl
+	./authtest $DOM alice </dev/null >[2=1]
+	echo 'status='^$"status
+
+	say auth log
+	cat /sys/log/auth
+}
+exit ''
