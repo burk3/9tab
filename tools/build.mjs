@@ -91,7 +91,11 @@ const LIBC = {
 	fmt: "dofmt errfmt fltfmt fmt fmtprint fmtquote fmtrune fmtstr fmtvprint seprint smprint snprint sprint vseprint vsmprint vsnprint",
 	"9sys": "convD2M convM2D convM2S convS2M fcallfmt",
 };
-const LIBSEC = "chacha chachablock sha2_128 sha2_64 sha2block128 sha2block64";
+const LIBSEC = "chacha chachablock sha2_128 sha2_64 sha2block128 sha2block64" +
+	" aes aesCBC aes_gcm des des3CBC rc4 md5 md5block sha1 sha1block hmac poly1305 ccpoly tsmemcmp prng desmodes aesni";
+// the libsec closure of devtls and devcap also needs these libc members
+LIBC.port += " toupper";
+LIBC["9sys"] += " abort";
 
 /** Parse the conf file: sections dev, link, misc, port (9front mkdevc syntax). */
 function readconf() {

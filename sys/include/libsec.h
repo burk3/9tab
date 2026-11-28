@@ -49,7 +49,10 @@ void	aes_xts_decrypt(AESstate *tweak, AESstate *ecb, uvlong sectorNumber, uchar 
 typedef struct AESGCMstate AESGCMstate;
 struct AESGCMstate
 {
-	AESstate;
+	union {
+		AESstate;
+		AESstate	AESstate;
+	};
 
 	ulong	H[4];
 	ulong	M[16][256][4];

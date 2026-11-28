@@ -193,6 +193,8 @@ init0(void)
 		selftest();
 	if(getconf("selftest9p") != nil)
 		selftest9p();
+	if(getconf("selftestsec") != nil)
+		selftestsec();
 
 	/* initcode's stack, as arm64's init0 builds it, through uaccess.c */
 	usp = USTKTOP-sizeof(Tos) - 8 - sizeof(uintptr)*4;

@@ -79,6 +79,7 @@ extern void bootargsinit(void);
 extern int isaconfig(char*, int, ISAConf*);
 extern void links(void);
 extern void selftest(void);
+extern void selftestsec(void);
 
 /* trap.c, mmu.c: user mode on kwemu */
 extern void trapinit(void);
