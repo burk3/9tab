@@ -491,12 +491,20 @@ async function main() {
 }
 
 /**
+ * DWARF in the linked modules: off (--strip-debug: a third of the module's
+ * bytes) unless WASMDEBUG=1 in the environment. The name section stays
+ * either way, so traps name their functions.
+ */
+const WASMDEBUG = !!process.env.WASMDEBUG && process.env.WASMDEBUG !== "0";
+
+/**
  * Link out from objs if anything changed; layout: [0, 64 KiB) unused,
  * data, the boot stack, then __heap_base.
  * @returns {Promise<boolean>} whether it linked
  */
 async function link(out, objs, extra, changed) {
 	const ld = ["wasm-ld", "-m", "wasm64", "--no-entry", "--no-stack-first",
+		...(WASMDEBUG ? [] : ["--strip-debug"]),
 		"--global-base=65536", "-z", `stack-size=${BOOTSTACK}`,
 		`--initial-memory=${MEMSIZE}`, `--max-memory=${MEMSIZE}`,
 		"--export=kmain", "--export=proc_entry", "--export=hostirq",

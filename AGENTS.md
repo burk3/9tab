@@ -205,6 +205,25 @@ something it states, change the statement in the same piece of work.
   holds no cluster state beyond who is connected. With no hub server (the
   site on any static host), grids still work between tabs of one browser
   over `BroadcastChannel`.
+- **Serving files**: every file is `Cache-Control: no-cache` (each use
+  revalidates, so a rebuilt kernel is fetched at once) with an `ETag`
+  (size and mtime) and `Last-Modified`; `If-None-Match` and
+  `If-Modified-Since` give 304. Compressible types (`COMPRESSIBLE` in
+  `server/hub.mjs`: wasm, JS, HTML, CSS, SVG, JSON, text) go brotli
+  where `Accept-Encoding` allows, else gzip, else as they are (`Vary:
+  Accept-Encoding`, each encoding its own ETag, `X-Decoded-Length` the
+  unencoded size for download progress); `.gz`, images and the like go
+  as they are. Each file version is compressed once and kept in memory:
+  a file of 256 KiB or more gets a fast brotli pass (quality 5) at once
+  and the best one (11) in the background, and the CLI hub prepares all
+  of `build/`, `web/` and `host/` at start-up. A Range request gets a
+  range of the unencoded file. Chrome and Firefox offer brotli only to
+  secure origins (https, localhost), so a phone on `http://<lan-ip>`
+  gets gzip.
+  The node worker hands the kernel's own fetch Response to
+  `WebAssembly.compileStreaming` (progress is counted on a clone) and
+  starts the kernel and root image downloads before `host/node.mjs`
+  loads.
 - **Hub protocol** (`GET /ether/<grid>`, WebSocket): a binary message is
   one ethernet frame (14..1514 bytes), switched by destination MAC, flooded
   when unknown, broadcast or multicast, never echoed to its sender. A text
@@ -427,6 +446,11 @@ such function compiled unoptimised) or `none` (untreated, unsafe;
 `NOSJLJFIX=1` is the same), for bisecting a suspected miscompile.
 `node tools/bench.mjs` compares kernel builds (system calls, TCP between
 two kernels, a grid joiner's TLS root); it is not part of `node --test`.
+The modules are linked `--strip-debug`
+(no DWARF; the name section stays, so traps name their functions);
+`WASMDEBUG=1` in the environment keeps the DWARF. `node
+tools/wasmsections.mjs [module...]` lists a module's sections, raw and
+compressed, and the `#/boot` files in its data.
 Toolchain: zig 0.17.1 (clang 22). The
 devices include 9front's `draw` (with `wasm/screen.c`) and `mouse`
 (`port/devdraw.c`, `port/devmouse.c`) and the arch's `kbd`

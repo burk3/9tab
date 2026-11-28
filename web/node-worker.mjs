@@ -21,6 +21,7 @@
 
 import { openEther, macToString, parseMac } from '../host/ether.mjs';
 import { IdbStore, getGrid } from './stateidb.mjs';
+import { jitUnusable } from '../host/jit.mjs';
 
 const MAXPENDING = 1 << 20;	/* console bytes kept while the page is busy */
 const MAXMSG = 32 << 10;	/* console bytes per message */
@@ -133,41 +134,37 @@ function postStats() {
 // ---- loading ----
 
 /**
- * Fetch and compile the kernel, reporting download progress.
+ * Fetch and compile the kernel, reporting download progress. The fetch's
+ * own Response goes to compileStreaming (a constructed one would lose the
+ * browser's code cache for it); progress is counted on a clone. The total
+ * is the decoded size: the hub's X-Decoded-Length, else Content-Length
+ * when the body is not encoded.
  * @param {string} url
  */
 async function loadKernel(url) {
 	const res = await fetch(url);
 	if (!res.ok) throw new Error(`${new URL(url).pathname}: HTTP ${res.status} (is the kernel built? node tools/build.mjs)`);
-	const total = Number(res.headers.get('content-length')) || 0;
-	let body = res;
+	const hd = res.headers;
+	const total = Number(hd.get('x-decoded-length')) || (hd.get('content-encoding') ? 0 : Number(hd.get('content-length')) || 0);
 	if (res.body && total) {
+		const reader = res.clone().body.getReader();
 		let got = 0, last = 0;
-		const reader = res.body.getReader();
-		const counted = new ReadableStream({
-			async pull(c) {
+		(async () => {
+			for (;;) {
 				const r = await reader.read();
-				if (r.done) { c.close(); return; }
+				if (r.done) return;
 				got += r.value.length;
 				const now = performance.now();
 				if (now - last > 100 || got === total) {
 					last = now;
 					post({ t: 'progress', what: 'kernel', got, total });
 				}
-				c.enqueue(r.value);
-			},
-			cancel(why) { return reader.cancel(why); },
-		});
-		body = new Response(counted, { headers: { 'Content-Type': 'application/wasm' } });
+			}
+		})().catch(() => {});
 	}
-	if (WebAssembly.compileStreaming) {
-		try {
-			return await WebAssembly.compileStreaming(body === res ? res.clone() : body);
-		} catch (e) {
-			if (body !== res) throw e;	/* the stream is consumed: a real compile error */
-		}
-	}
-	return WebAssembly.compile(await body.arrayBuffer());
+	if (WebAssembly.compileStreaming && /^application\/wasm\s*(;|$)/i.test(hd.get('content-type') ?? ''))
+		return WebAssembly.compileStreaming(res);
+	return WebAssembly.compile(await res.arrayBuffer());
 }
 
 /**
@@ -243,10 +240,20 @@ async function start(m) {
 	setInterval(postStats, STATSMS);
 	try {
 		setState('loading');
+		/*
+		 * The downloads start before host/node.mjs and its imports load: the
+		 * root image, and the kernel chooseKernel is going to ask for (the JIT
+		 * one unless it is off or cannot run here).
+		 */
+		const rootP = m.role === 'first' ? fetchRoot(rootUrl) : Promise.resolve(undefined);
+		rootP.catch(() => {});
+		const early = m.jit !== false && !jitUnusable();
+		const earlyP = loadKernel(early ? jitUrl : wasmUrl);
+		earlyP.catch(() => {});
 		const { runNode, chooseKernel } = await import('../host/node.mjs');
 		const [kernel, root] = await Promise.all([
-			chooseKernel({ jit: m.jit !== false, load: (jit) => loadKernel(jit ? jitUrl : wasmUrl), log: note }),
-			m.role === 'first' ? fetchRoot(rootUrl) : Promise.resolve(undefined),
+			chooseKernel({ jit: m.jit !== false, load: (jit) => (jit === early ? earlyP : loadKernel(jit ? jitUrl : wasmUrl)), log: note }),
+			rootP,
 		]);
 		post({ t: 'kernel', jit: kernel.jit });
 		const key = /^gridkey=(\S+)$/m.exec(m.conf)?.[1];

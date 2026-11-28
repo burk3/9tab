@@ -23,6 +23,16 @@
  *   GET /join              web/join.html (404 until that page exists).
  *   GET /host/..., /build/..., /...   files of host/, build/, web/.
  *
+ * Files: `Cache-Control: no-cache` (every use revalidates, so a rebuilt
+ * kernel is picked up at once), `ETag` from size and mtime and
+ * `Last-Modified`, giving 304 for If-None-Match / If-Modified-Since.
+ * Compressible types (COMPRESSIBLE: wasm, JS, HTML, CSS, SVG, JSON, text)
+ * are sent brotli or gzip as Accept-Encoding allows (`Vary:
+ * Accept-Encoding`; each encoding its own ETag), compressed once per file
+ * version and kept in memory: a big file gets a fast brotli pass at once
+ * and the best one in the background (the CLI prepares them all at start).
+ * Range requests get ranges of the unencoded file.
+ *
  * The switch learns MACs from frame sources with ageing; a MAC belongs to
  * the first socket of the grid that uses it (as a frame source or in its
  * hello) until that socket closes, and frames from a MAC another socket
@@ -44,6 +54,8 @@
 import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { statSync, realpathSync, createReadStream, existsSync } from 'node:fs';
+import { readFile, stat, readdir } from 'node:fs/promises';
+import zlib from 'node:zlib';
 import { join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { networkInterfaces } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -84,6 +96,46 @@ export const MIME = {
 	'.zip': 'application/zip',
 };
 
+/** Extensions the hub compresses (text, JSON, wasm, SVG, plain tar); everything else goes as it is. */
+export const COMPRESSIBLE = new Set(['.html', '.htm', '.js', '.mjs', '.css', '.json', '.map', '.webmanifest', '.txt', '.md', '.wasm', '.svg', '.tar']);
+
+/** Files at least this big get a fast brotli pass first and the best one in the background. */
+const BIGFILE = 256 << 10;
+/** Brotli quality of the fast pass (about 70 ms for a 6.7 MB kernel) and of the best one (seconds). */
+const BR_FAST = 5, BR_BEST = 11;
+
+/**
+ * The content coding to send for an Accept-Encoding header: 'br' when
+ * accepted (and not ranked below gzip), else 'gzip', else 'identity'.
+ * @param {string | undefined} header
+ * @returns {'br' | 'gzip' | 'identity'}
+ */
+export function negotiate(header) {
+	if (!header) return 'identity';
+	/** @type {Map<string, number>} */
+	const q = new Map();
+	for (const part of header.split(',')) {
+		const [name, ...params] = part.split(';');
+		const n = name.trim().toLowerCase();
+		if (!n) continue;
+		let v = 1;
+		for (const p of params) {
+			const m = /^\s*q\s*=\s*([0-9.]+)\s*$/i.exec(p);
+			if (m) v = Number(m[1]);
+		}
+		q.set(n, Number.isFinite(v) ? v : 0);
+	}
+	/** @param {string} c */
+	const get = (c) => q.get(c) ?? q.get('*') ?? 0;
+	const br = get('br'), gz = Math.max(get('gzip'), q.get('x-gzip') ?? 0);
+	if (br > 0 && br >= gz) return 'br';
+	if (gz > 0) return 'gzip';
+	return 'identity';
+}
+
+/** A file version: its size and modification time (to the microsecond), as an ETag body. @param {{ size: number, mtimeMs: number }} st */
+const versionOf = (st) => `${st.size.toString(16)}-${Math.round(st.mtimeMs * 1000).toString(16)}`;
+
 /**
  * @typedef {object} HubOptions
  * @property {string} [root]            repository root (web/, host/, build/ under it); default cwd
@@ -100,6 +152,10 @@ export const MIME = {
  * @property {number} [gridIdle]        ms an empty grid is kept, default 60000
  * @property {number} [maxBuffered]     bytes queued to a slow socket before frames to it are dropped, default 1 MiB
  * @property {boolean} [crossOriginIsolation] send COOP/COEP/CORP headers, default true
+ * @property {boolean} [compress]       brotli/gzip for compressible files (COMPRESSIBLE), default true
+ * @property {boolean} [precompress]    at listen, prepare the encodings of the kernels (build/*.wasm) and
+ *                                      the site's files in the background, default false (the CLI: true)
+ * @property {number} [maxCompress]     larger files go uncompressed, default 64 MiB
  * @property {() => number} [now]       clock in ms (tests)
  * @property {(msg: string) => void} [log]
  * @property {(msg: string) => void} [warn]  default console.warn
@@ -153,6 +209,7 @@ export function createHub(opts = {}) {
 		root: process.cwd(), port: 8080, host: '0.0.0.0', pingInterval: 5000, pingTimeout: 15000,
 		maxSocketsPerGrid: 64, maxSocketsPerAddr: 32, maxMessage: 65536, maxControl: 4096, maxMacsPerSocket: 8,
 		macAge: 300000, gridIdle: 60000, maxBuffered: 1 << 20, crossOriginIsolation: true,
+		compress: true, precompress: false, maxCompress: 64 << 20,
 		now: () => Date.now(), log: () => {}, ...opts,
 	};
 	const root = resolve(o.root);
@@ -162,7 +219,7 @@ export function createHub(opts = {}) {
 	const perAddr = new Map();
 	/** @type {Set<Conn>} */
 	const allConns = new Set();
-	const stats = { upgrades: 0, rejected: 0, protocolErrors: 0 };
+	const stats = { upgrades: 0, rejected: 0, protocolErrors: 0, compressions: { gzip: 0, br: 0, brBest: 0 } };
 	/* join times are strictly increasing, so the peers list has one stable join order */
 	let lastSince = 0;
 	const nextSince = () => (lastSince = Math.max(o.now(), lastSince + 1));
@@ -507,31 +564,198 @@ export function createHub(opts = {}) {
 				return plain(res, 404, 'The join page is not built yet (web/join.html is missing).\n', head);
 			return plain(res, 404, 'not found\n', head);
 		}
+		serveFile(req, res, p, hit, head, 0).catch(() => res.destroy());
+	}
+
+	// ---- encodings: each file version compressed once ----
+
+	/**
+	 * @typedef {object} Encodings  the encodings of one version of one file
+	 * @property {string} ver       versionOf its stat
+	 * @property {number} size
+	 * @property {Promise<Buffer> | null} data  its bytes, read once
+	 * @property {Promise<Buffer | null> | null} gzip
+	 * @property {Promise<Buffer | null> | null} br       the fast pass (big files), or the only one
+	 * @property {Buffer | null} brBest   the best pass, once done
+	 * @property {Promise<void> | null} best  the best pass, once queued
+	 * @property {boolean} small     one brotli pass at the best quality
+	 */
+	/** @type {Map<string, Encodings>} */
+	const encs = new Map();
+	/** best brotli passes run one at a time, behind each other */
+	let bestChain = Promise.resolve();
+	const STALE = new Error('the file changed while it was read');
+
+	/** @param {string} file @param {import('node:fs').Stats} st @returns {Encodings} */
+	function encodingsOf(file, st) {
+		const ver = versionOf(st);
+		let e = encs.get(file);
+		if (!e || e.ver !== ver) {
+			e = { ver, size: st.size, data: null, gzip: null, br: null, brBest: null, best: null, small: st.size < BIGFILE };
+			encs.set(file, e);
+		}
+		return e;
+	}
+
+	/** The file's bytes, once per version; rejects with STALE when the file is not that version any more. @param {string} file @param {Encodings} e */
+	function source(file, e) {
+		return (e.data ??= readFile(file).then(async (b) => {
+			const st = await stat(file);
+			if (b.length !== e.size || versionOf(st) !== e.ver) throw STALE;
+			return b;
+		}));
+	}
+
+	/** @param {Buffer} b @param {number} quality @returns {Promise<Buffer>} */
+	const brotli = (b, quality) => new Promise((res, rej) => zlib.brotliCompress(b, {
+		params: { [zlib.constants.BROTLI_PARAM_QUALITY]: quality, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: b.length },
+	}, (err, z) => (err ? rej(err) : res(z))));
+	/** @param {Buffer} b @returns {Promise<Buffer>} */
+	const gzip = (b) => new Promise((res, rej) => zlib.gzip(b, { level: 9 }, (err, z) => (err ? rej(err) : res(z))));
+
+	/** @param {string} file @param {Encodings} e @returns {Promise<void>} the best pass done */
+	function queueBest(file, e) {
+		if (e.small) return Promise.resolve();
+		if (e.best) return e.best;
+		return (e.best = bestChain = bestChain.then(async () => {
+			if (encs.get(file) !== e) return;
+			const z = await brotli(await source(file, e), BR_BEST);
+			stats.compressions.brBest++;
+			if (encs.get(file) === e && z.length < e.size) {
+				e.brBest = z;
+				e.br = null;
+			}
+			e.data = null;	/* read again if a gzip is still wanted */
+		}).catch(() => { if (encs.get(file) === e) encs.delete(file); }));
+	}
+
+	/**
+	 * The body to send in `coding`, with its ETag suffix, or null for the
+	 * identity (the encoding is not smaller). Big files: the best brotli
+	 * when it is ready, else the fast pass (and the best one is queued).
+	 * @param {string} file @param {Encodings} e @param {'br'|'gzip'} coding
+	 * @returns {Promise<{ body: Buffer, tag: string } | null>}
+	 */
+	async function encoded(file, e, coding) {
+		if (coding === 'gzip') {
+			const z = await (e.gzip ??= source(file, e).then(gzip).then((z) => { stats.compressions.gzip++; return z.length < e.size ? z : null; }));
+			return z && { body: z, tag: 'gz' };
+		}
+		if (e.brBest) return { body: e.brBest, tag: 'br' + BR_BEST };
+		queueBest(file, e);
+		const q = e.small ? BR_BEST : BR_FAST;
+		const p = (e.br ??= source(file, e).then((b) => brotli(b, q)).then((z) => { stats.compressions.br++; return z.length < e.size ? z : null; }));
+		const z = await p;
+		return z && { body: z, tag: 'br' + q };
+	}
+
+	/**
+	 * Prepare every encoding of the kernels and the site's files now, in the
+	 * background, so that the first visitors get the best brotli at once.
+	 */
+	async function precompress() {
+		/** @type {string[]} */
+		const files = [];
+		for (const [, base] of mounts) {
+			let names;
+			try { names = await readdir(base); } catch { continue; }
+			for (const n of names) {
+				const dot = n.lastIndexOf('.');
+				if (n.startsWith('.') || !COMPRESSIBLE.has(n.slice(dot).toLowerCase())) continue;
+				const f = join(base, n);
+				try {
+					const st = await stat(f);
+					if (st.isFile() && st.size <= o.maxCompress) files.push(f);
+				} catch { /* gone */ }
+			}
+		}
+		for (const f of files) {
+			try {
+				const e = encodingsOf(f, await stat(f));
+				await encoded(f, e, 'gzip');
+				await encoded(f, e, 'br');
+				await queueBest(f, e);
+			} catch { /* changed or gone: done on demand */ }
+		}
+		o.log(`hub: encodings of ${files.length} files prepared`);
+	}
+
+	/**
+	 * Serve a file found by lookup.
+	 * @param {http.IncomingMessage} req @param {http.ServerResponse} res @param {string} p the URL path
+	 * @param {{ file: string, st: import('node:fs').Stats }} hit @param {boolean} head @param {number} attempt
+	 */
+	async function serveFile(req, res, p, hit, head, attempt) {
 		const { file, st } = hit;
 		const size = st.size;
-		const etag = `"${size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+		const ver = versionOf(st);
 		const dot = file.lastIndexOf('.');
+		const ext = file.slice(dot).toLowerCase();
+		const compressible = o.compress && COMPRESSIBLE.has(ext) && size > 0 && size <= o.maxCompress;
+		const range = req.headers.range;
+		/* a range is a range of the identity: ranges never get an encoded body */
+		const coding = compressible && !range ? negotiate(/** @type {string|undefined} */ (req.headers['accept-encoding'])) : 'identity';
 		/** @type {Record<string, string | number>} */
 		const h = {
-			'Content-Type': MIME[/** @type {keyof MIME} */ (file.slice(dot).toLowerCase())] ?? 'application/octet-stream',
-			'ETag': etag,
+			'Content-Type': MIME[/** @type {keyof MIME} */ (ext)] ?? 'application/octet-stream',
 			'Last-Modified': st.mtime.toUTCString(),
 			'Cache-Control': 'no-cache',
-			'Accept-Ranges': 'bytes',
 			'X-Content-Type-Options': 'nosniff',
 		};
+		if (compressible) h['Vary'] = 'Accept-Encoding';
 		if (o.crossOriginIsolation) {
 			h['Cross-Origin-Opener-Policy'] = 'same-origin';
 			h['Cross-Origin-Embedder-Policy'] = 'require-corp';
 			h['Cross-Origin-Resource-Policy'] = 'same-origin';
 		}
+		/* any representation of this version is still good (they decode to the same bytes) */
 		const inm = req.headers['if-none-match'];
-		if (inm && inm.split(',').some((t) => { t = t.trim(); return t === '*' || t === etag || t === 'W/' + etag; })) {
-			res.writeHead(304, { ETag: etag, 'Cache-Control': 'no-cache' });
+		const ims = req.headers['if-modified-since'];
+		let fresh = false;
+		/** @type {string | null} */
+		let matched = null;
+		if (inm) {
+			for (let t of inm.split(',')) {
+				t = t.trim();
+				if (t.startsWith('W/')) t = t.slice(2);
+				if (t === '*' || t === `"${ver}"` || (t.startsWith(`"${ver}-`) && t.endsWith('"'))) { fresh = true; matched = t === '*' ? null : t; break; }
+			}
+		} else if (ims) {
+			const since = Date.parse(ims);
+			fresh = Number.isFinite(since) && Math.floor(st.mtimeMs / 1000) * 1000 <= since;
+		}
+		if (fresh) {
+			/** @type {Record<string, string | number>} */
+			const h304 = { ETag: matched ?? `"${ver}"`, 'Cache-Control': 'no-cache', 'Last-Modified': h['Last-Modified'] };
+			if (compressible) h304['Vary'] = 'Accept-Encoding';
+			res.writeHead(304, h304);
 			return res.end();
 		}
+		if (coding !== 'identity') {
+			let enc;
+			try {
+				enc = await encoded(file, encodingsOf(file, st), coding);
+			} catch (err) {
+				if (err !== STALE || attempt > 2) throw err;
+				/* the file changed under us: serve the version that is there now */
+				const again = lookup(p);
+				if (!again) return plain(res, 404, 'not found\n', head);
+				return serveFile(req, res, p, again, head, attempt + 1);
+			}
+			if (enc) {
+				h['Content-Encoding'] = coding;
+				h['ETag'] = `"${ver}-${enc.tag}"`;
+				h['Content-Length'] = enc.body.length;
+				/* the size the page will receive, for download progress */
+				h['X-Decoded-Length'] = size;
+				res.writeHead(200, h);
+				return res.end(head ? undefined : enc.body);
+			}
+		}
+		const etag = `"${ver}"`;
+		h['ETag'] = etag;
+		h['Accept-Ranges'] = 'bytes';
 		let start = 0, end = size - 1, status = 200;
-		const range = req.headers.range;
 		const ifRange = req.headers['if-range'];
 		if (range && (!ifRange || ifRange === etag)) {
 			const r = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
@@ -585,6 +809,8 @@ export function createHub(opts = {}) {
 		grids,
 		stats,
 		options: o,
+		/** Prepare the encodings of the kernels and the site's files (what precompress does at listen). */
+		precompress,
 		/** Run the ping/ageing timer now (tests). */
 		tick,
 		/**
@@ -611,6 +837,7 @@ export function createHub(opts = {}) {
 			if (!ticker) {
 				ticker = setInterval(tick, o.pingInterval);
 				ticker.unref?.();
+				if (o.precompress) precompress().catch(() => {});
 			}
 			return { port: got, host };
 		},
@@ -659,7 +886,7 @@ async function main(argv) {
 		else if (a === '--qr') opts.qr = true;
 		else throw new Error(`usage: node server/hub.mjs [--port 8080] [--host 0.0.0.0] [--root .] [--qr]`);
 	}
-	const hub = createHub({ root: opts.root, log: (m) => process.stdout.write(m + '\n') });
+	const hub = createHub({ root: opts.root, precompress: true, log: (m) => process.stdout.write(m + '\n') });
 	await hub.listen(opts.port, opts.host);
 	const root = resolve(opts.root);
 	process.stdout.write(`9back hub: serving ${root}\n`);
