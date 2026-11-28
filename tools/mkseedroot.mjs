@@ -14,7 +14,10 @@
  * the seed's modes, owners and mtimes (read and written with
  * host/tar.mjs). Output: -o, default build/root.tar.gz
  * (build/root-full.tar.gz with --full); a .gz name is gzip -9 with
- * the header OS byte 255, as tools/mkroot.mjs writes. Prints the
+ * the header OS byte 255, as tools/mkroot.mjs writes, and the same
+ * tar uncompressed is written beside it without the .gz (x.tar.gz and
+ * x.tar, x.tgz and x.tar), which the hub compresses for the page
+ * (web/node-worker.mjs, host/rootfetch.mjs). Prints the
  * member counts and the uncompressed and gzip sizes.
  */
 
@@ -175,9 +178,19 @@ function main(argv) {
 	const r = mkseedroot(opts);
 	const gz = gzip9(r.tar);
 	mkdirSync(dirname(resolve(out)), { recursive: true });
-	writeFileSync(out, /\.(t?gz)$/.test(out) ? gz : r.tar);
+	/** @type {string[]} */
+	const outs = [out];
+	if (/\.(t?gz)$/.test(out)) {
+		writeFileSync(out, gz);
+		/* the plain tar beside it, for the hub to compress (web/node-worker.mjs) */
+		const plain = out.replace(/\.tgz$/, '.tar').replace(/\.gz$/, '');
+		if (plain.endsWith('.tar')) {
+			writeFileSync(plain, r.tar);
+			outs.push(plain);
+		}
+	} else writeFileSync(out, r.tar);
 	process.stdout.write(`mkseedroot: ${opts.full ? 'full' : 'shell node'} root: ${r.files} files, ${r.dirs} directories, ` +
-		`${MiB(r.bytes)} of file data; tar ${r.tar.length} bytes (${MiB(r.tar.length)}), gzip ${gz.length} bytes (${MiB(gz.length)}) -> ${out}` +
+		`${MiB(r.bytes)} of file data; tar ${r.tar.length} bytes (${MiB(r.tar.length)}), gzip ${gz.length} bytes (${MiB(gz.length)}) -> ${outs.join(', ')}` +
 		`${r.overlay.length ? `; overlay: ${r.overlay.length} files` : ''}${r.skipped.length ? `; skipped ${r.skipped.length} links/specials` : ''} (${((Date.now() - t0) / 1000).toFixed(1)} s)\n`);
 }
 

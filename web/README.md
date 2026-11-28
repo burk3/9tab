@@ -72,7 +72,7 @@ Page to worker:
 
 | Message | Meaning |
 | --- | --- |
-| `{t:'start', role, name, grid, conf, transport:'ws'\|'bc', origin, jit, persist, hello:{name,role,device}, wasmUrl?, jitUrl?, rootUrl?}` | Run the node once (`host/node.mjs`). `persist` (a first node): keep its tree in IndexedDB and take its MAC from the grid's saved record. `conf` is the full boot configuration text (`nodeConf`, which carries the join key). `jit` (false for `#jit=0`): fetch and run the JIT kernel (`jitUrl`, default `build/9back-jit.wasm`) if this worker can run the JIT, else the interpreter kernel (`wasmUrl`, default `build/9back.wasm`); only the kernel that runs is fetched (`chooseKernel`), and a fallback is one `note`. |
+| `{t:'start', role, name, grid, conf, transport:'ws'\|'bc', origin, jit, persist, hello:{name,role,device}, wasmUrl?, jitUrl?, rootUrl?}` | Run the node once (`host/node.mjs`). `persist` (a first node): keep its tree in IndexedDB and take its MAC from the grid's saved record. `conf` is the full boot configuration text (`nodeConf`, which carries the join key). `jit` (false for `#jit=0`): fetch and run the JIT kernel (`jitUrl`, default `build/9back-jit.wasm`) if this worker can run the JIT, else the interpreter kernel (`wasmUrl`, default `build/9back.wasm`); only the kernel that runs is fetched (`chooseKernel`), and a fallback is one `note`. A first node's root image is `rootUrl` when given, else the cheaper of `build/root.tar` and `build/root.tar.gz` (`fetchRootImage` in `host/rootfetch.mjs`). |
 | `{t:'input', data}` | Console input, a string or `Uint8Array`. |
 | `start`'s `screen: {width, height, canvas?}` | A terminal's screen: its size, and the page canvas's `OffscreenCanvas` (transferred), which the worker draws the kernel's changed rectangles into; without one the worker posts `blit`s. |
 | `{t:'mouse', x, y, b}` | The mouse, absolute, in screen pixels; `b`: Plan 9 buttons (1, 2, 4; 8, 16 the wheel). |
@@ -91,7 +91,7 @@ Worker to page:
 | --- | --- |
 | `{t:'ready'}` | The worker module loaded. |
 | `{t:'state', state, message?}` | `loading`, `booting`, `running`, `halted`, `stopped`, `panicked`, `trapped` (the instance crashed) or `failed` (could not start). |
-| `{t:'progress', what:'kernel', got, total}` | Kernel download progress. |
+| `{t:'progress', what:'kernel'\|'root', got, total}` | Kernel or root image download progress (decoded bytes; `total` from `X-Decoded-Length`, else an unencoded `Content-Length`). |
 | `{t:'kernel', jit}` | Which kernel runs: `jit` true for the JIT kernel. |
 | `{t:'cons', data, dropped}` | Console bytes (`Uint8Array`, transferred), at most 32 KiB; at most one in flight until acked. `dropped`: bytes lost before these because the page fell more than 1 MiB behind. |
 | `{t:'note', text}` | A message from the host (not the kernel), shown set apart; it comes after all console output sent before it. A kernel's own reboot is the note `the kernel rebooted; booting again`; when the host boots the node again (its root is gone) the console line that says why is all. |

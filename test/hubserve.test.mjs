@@ -8,7 +8,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync, statSync } f
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-import { createHub, negotiate } from '../server/hub.mjs';
+import { createHub, negotiate, brWindow } from '../server/hub.mjs';
+import { tar } from '../host/tar.mjs';
 
 /** Compressible text of about n bytes (words, not one repeated byte). @param {number} n @param {number} [seed] */
 function text(n, seed = 1) {
@@ -41,6 +42,14 @@ const fileOf = (p) => join(root, p.startsWith('/host/') || p.startsWith('/build/
 for (const [p, b] of Object.entries(files)) writeFileSync(fileOf(p), b);
 writeFileSync(join(root, 'build', 'big.wasm'), big);
 writeFileSync(join(root, 'build', 'root.tar.gz'), gz);
+/* a plain root tar, big enough for the fast and best brotli passes */
+const rootTar = Buffer.from(tar([
+	{ name: 'adm', type: 'dir', mode: 0o775 },
+	{ name: 'adm/users', data: 'glenda:glenda:glenda:\n' },
+	{ name: 'lib/words', data: text(400 << 10, 30) },
+	{ name: 'rc/bin/x', mode: 0o775, data: text(100 << 10, 31) },
+]));
+writeFileSync(join(root, 'build', 'img.tar'), rootTar);
 writeFileSync(join(root, 'web', 'pic.png'), png);
 writeFileSync(join(root, 'web', 'tiny.js'), tiny);
 test.after(() => rmSync(root, { recursive: true, force: true }));
@@ -273,4 +282,72 @@ test('precompress prepares every encoding ahead of the first request', async (t)
 	await req(port, '/host/mod.mjs', { 'Accept-Encoding': 'gzip' });
 	await req(port, '/index.html', { 'Accept-Encoding': 'br' });
 	assert.deepEqual(hub.stats.compressions, before);
+});
+
+test('a plain tar: brotli or gzip, an ETag per encoding, 304 from any, ranges of the tar itself', async (t) => {
+	const { hub, port } = await startHub(t);
+	const p = '/build/img.tar';
+	/** @type {Map<string, string>} */
+	const tags = new Map();
+	for (const [ae, coding] of [['gzip, deflate, br', 'br'], ['gzip, deflate', 'gzip'], ['', undefined]]) {
+		const r = await req(port, p, { 'Accept-Encoding': ae });
+		assert.equal(r.status, 200);
+		assert.equal(r.headers['content-type'], 'application/x-tar');
+		assert.equal(r.headers['content-encoding'], coding, ae);
+		assert.equal(r.headers.vary, 'Accept-Encoding');
+		assert.equal(Number(r.headers['content-length']), r.body.length);
+		assert.equal(r.headers['x-decoded-length'], coding ? String(rootTar.length) : undefined);
+		assert.deepEqual(decode(r.body, coding), rootTar, ae);
+		if (coding) assert.ok(r.body.length < rootTar.length / 4, `${coding}: ${r.body.length}`);
+		tags.set(ae, String(r.headers.etag));
+		/* HEAD: the same headers, no body */
+		const h = await req(port, p, { 'Accept-Encoding': ae }, 'HEAD');
+		assert.equal(h.body.length, 0);
+		for (const k of ['content-encoding', 'content-length', 'etag', 'x-decoded-length']) assert.equal(h.headers[k], r.headers[k], `HEAD ${ae} ${k}`);
+	}
+	assert.equal(new Set(tags.values()).size, 3);
+	assert.match(tags.get('gzip, deflate, br') ?? '', /-br5"$/);
+	assert.match(tags.get('gzip, deflate') ?? '', /-gz"$/);
+	for (const etag of tags.values()) for (const ae of ['br', 'gzip', '']) {
+		const c = await req(port, p, { 'Accept-Encoding': ae, 'If-None-Match': etag });
+		assert.equal(c.status, 304, `${etag} ${ae}`);
+		assert.equal(c.body.length, 0);
+	}
+	const lm = String((await req(port, p)).headers['last-modified']);
+	assert.equal((await req(port, p, { 'Accept-Encoding': 'br', 'If-Modified-Since': lm })).status, 304);
+	/* a range is of the tar, never encoded; If-Range takes the identity's ETag */
+	const r = await req(port, p, { 'Accept-Encoding': 'br, gzip', Range: 'bytes=512-1535', 'If-Range': tags.get('') ?? '' });
+	assert.equal(r.status, 206);
+	assert.equal(r.headers['content-encoding'], undefined);
+	assert.equal(r.headers['content-range'], `bytes 512-1535/${rootTar.length}`);
+	assert.deepEqual(r.body, rootTar.subarray(512, 1536));
+	const tail = await req(port, p, { 'Accept-Encoding': 'br', Range: 'bytes=-1024' });
+	assert.deepEqual(tail.body, rootTar.subarray(rootTar.length - 1024));
+	/* the best pass replaces the fast one, and the fast pass's ETag still validates */
+	await until(() => hub.stats.compressions.brBest >= 1);
+	const best = await req(port, p, { 'Accept-Encoding': 'br' });
+	assert.match(String(best.headers.etag), /-br11"$/);
+	assert.deepEqual(decode(best.body, 'br'), rootTar);
+	assert.equal((await req(port, p, { 'Accept-Encoding': 'br', 'If-None-Match': tags.get('gzip, deflate, br') ?? '' })).status, 304);
+});
+
+test('a file is read again for an encoding wanted after every pass on it ended', async (t) => {
+	const { hub, port } = await startHub(t);
+	const p = '/build/img.tar';
+	await req(port, p, { 'Accept-Encoding': 'br' });
+	await until(() => hub.stats.compressions.brBest >= 1);
+	const g = await req(port, p, { 'Accept-Encoding': 'gzip' });
+	assert.equal(g.headers['content-encoding'], 'gzip');
+	assert.deepEqual(decode(g.body, 'gzip'), rootTar);
+});
+
+test('brotli window: the default up to 4 MiB, the size above, at most 16 MiB', () => {
+	assert.equal(brWindow(0), 22);
+	assert.equal(brWindow(1000), 22);
+	assert.equal(brWindow(4 << 20), 22);
+	assert.equal(brWindow((4 << 20) + 1), 23);
+	assert.equal(brWindow(8 << 20), 23);
+	assert.equal(brWindow(9 << 20), 24);
+	assert.equal(brWindow(23603200), 24);
+	assert.equal(brWindow(1 << 30), 24);
 });

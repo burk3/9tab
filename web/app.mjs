@@ -252,6 +252,8 @@ async function runNode(p, fresh) {
 	const cons = new Console(ui.consoleEl, { onInput: (d) => worker.postMessage({ t: 'input', data: d }) });
 	const device = describeDevice();
 	const st = { state: 'loading', message: '', net: 'connecting', mac: '', peers: /** @type {any[]} */ ([]), me: '', stats: /** @type {any} */ (null), progress: '', kernel: '' };
+	/** the downloads' progress texts, by what */
+	const dl = { kernel: '', root: '' };
 
 	const worker = new Worker(new URL('node-worker.mjs', import.meta.url), { type: 'module', name: `9back ${p.name}` });
 	worker.onerror = (e) => {
@@ -276,7 +278,9 @@ async function runNode(p, fresh) {
 			setState(m.state, m.message ?? '');
 			break;
 		case 'progress':
-			st.progress = m.total ? `kernel ${Math.round((100 * m.got) / m.total)}%` : '';
+			/* the kernel's and the root image's downloads, side by side */
+			if (m.what === 'kernel' || m.what === 'root') dl[m.what] = m.total ? `${m.what} ${Math.round((100 * m.got) / m.total)}%` : '';
+			st.progress = [dl.kernel, dl.root].filter(Boolean).join(', ');
 			renderStatus();
 			break;
 		case 'kernel':
@@ -332,7 +336,7 @@ async function runNode(p, fresh) {
 	function setState(s, msg = '') {
 		st.state = s;
 		st.message = msg;
-		if (s !== 'loading') st.progress = '';
+		if (s !== 'loading') st.progress = dl.kernel = dl.root = '';
 		const text = {
 			loading: 'loading', booting: 'booting', running: 'running', halted: 'halted', stopped: 'stopped',
 			panicked: 'panicked', trapped: 'crashed', failed: 'failed',

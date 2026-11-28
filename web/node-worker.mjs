@@ -22,6 +22,7 @@
 import { openEther, macToString, parseMac } from '../host/ether.mjs';
 import { IdbStore, getGrid } from './stateidb.mjs';
 import { jitUnusable } from '../host/jit.mjs';
+import { fetchRootImage, decodedLength } from '../host/rootfetch.mjs';
 
 const MAXPENDING = 1 << 20;	/* console bytes kept while the page is busy */
 const MAXMSG = 32 << 10;	/* console bytes per message */
@@ -152,7 +153,7 @@ async function loadKernel(url) {
 	const res = await fetch(url);
 	if (!res.ok) throw new Error(`${new URL(url).pathname}: HTTP ${res.status} (is the kernel built? node tools/build.mjs)`);
 	const hd = res.headers;
-	const total = Number(hd.get('x-decoded-length')) || (hd.get('content-encoding') ? 0 : Number(hd.get('content-length')) || 0);
+	const total = decodedLength(res);
 	if (res.body && total) {
 		const reader = res.clone().body.getReader();
 		let got = 0, last = 0;
@@ -176,15 +177,32 @@ async function loadKernel(url) {
 
 /**
  * The first node's root image, as a byte stream (host/rootimage.mjs
- * loads it).
- * @param {string} url
+ * loads it, gzip or not), reporting download progress. Without an
+ * explicit url, the cheaper of build/root.tar and build/root.tar.gz
+ * (host/rootfetch.mjs).
+ * @param {string | undefined} url
  */
 async function fetchRoot(url) {
-	const res = await fetch(url);
+	const r = url
+		? await fetch(url).then((res) => ({ res, url, total: decodedLength(res) }))
+		: await fetchRootImage(new URL('../build/', import.meta.url).href, { secure: self.isSecureContext !== false });
+	const { res, total } = r;
 	if (res.status === 404) throw new Error('the first node needs the root image: build/root.tar.gz is not built (node tools/mkseedroot.mjs)');
-	if (!res.ok || !res.body) throw new Error(`${new URL(url).pathname}: HTTP ${res.status}`);
-	note('loading the root image');
-	return res.body;
+	if (!res.ok || !res.body) throw new Error(`${new URL(r.url).pathname}: HTTP ${res.status}`);
+	note(`loading the root image (${new URL(r.url).pathname.replace(/^.*\//, '')}${res.headers.get('content-encoding') ? ', ' + res.headers.get('content-encoding') : ''})`);
+	if (!total) return res.body;
+	let got = 0, last = 0;
+	return res.body.pipeThrough(new TransformStream({
+		transform(chunk, c) {
+			got += chunk.length;
+			const now = performance.now();
+			if (now - last > 100 || got === total) {
+				last = now;
+				post({ t: 'progress', what: 'root', got, total });
+			}
+			c.enqueue(chunk);
+		},
+	}));
 }
 
 /**
@@ -221,7 +239,7 @@ let device = {};
 async function start(m) {
 	const wasmUrl = m.wasmUrl ?? new URL('../build/9back.wasm', import.meta.url).href;
 	const jitUrl = m.jitUrl ?? new URL('../build/9back-jit.wasm', import.meta.url).href;
-	const rootUrl = m.rootUrl ?? new URL('../build/root.tar.gz', import.meta.url).href;
+	const rootUrl = m.rootUrl;
 	device = m.hello?.device ?? {};
 	/* a saved grid's first node: its tree in IndexedDB, its MAC from the grid's record */
 	const persist = m.role === 'first' && m.persist !== false;

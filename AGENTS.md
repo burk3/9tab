@@ -31,7 +31,7 @@ something it states, change the statement in the same piece of work.
 | `root/` | The root image overlay: files 9back adds to or replaces in the seed, at their root paths (see "Building and running"). |
 | `test/` | Tests, `node --test`. `test/guest/`: arm64 test programs (C), their binaries in `bin/` (built in the 9front VM by `test/guest/build.mjs`, with each one's output on real 9front as `bin/NAME.9front`). |
 | `vendor/` | Gitignored: downloaded toolchains, the 9front arm64 userland seed, anything fetched. |
-| `build/` | Gitignored: all build outputs (`build/9back.wasm`, `build/9back-jit.wasm`, root images, `build/seedfs/`: files extracted from the seed by `tools/seedget.mjs`). |
+| `build/` | Gitignored: all build outputs (`build/9back.wasm`, `build/9back-jit.wasm`, root images `build/root.tar.gz` and `build/root.tar`, `build/seedfs/`: files extracted from the seed by `tools/seedget.mjs`). |
 
 ## Architecture decisions (fixed; do not relitigate, raise problems instead)
 
@@ -251,21 +251,38 @@ something it states, change the statement in the same piece of work.
   revalidates, so a rebuilt kernel is fetched at once) with an `ETag`
   (size and mtime) and `Last-Modified`; `If-None-Match` and
   `If-Modified-Since` give 304. Compressible types (`COMPRESSIBLE` in
-  `server/hub.mjs`: wasm, JS, HTML, CSS, SVG, JSON, text) go brotli
-  where `Accept-Encoding` allows, else gzip, else as they are (`Vary:
-  Accept-Encoding`, each encoding its own ETag, `X-Decoded-Length` the
-  unencoded size for download progress); `.gz`, images and the like go
-  as they are. Each file version is compressed once and kept in memory:
-  a file of 256 KiB or more gets a fast brotli pass (quality 5) at once
-  and the best one (11) in the background, and the CLI hub prepares all
-  of `build/`, `web/` and `host/` at start-up. A Range request gets a
+  `server/hub.mjs`: wasm, JS, HTML, CSS, SVG, JSON, text, plain `.tar`)
+  go brotli where `Accept-Encoding` allows, else gzip, else as they are
+  (`Vary: Accept-Encoding`, each encoding its own ETag,
+  `X-Decoded-Length` the unencoded size for download progress); `.gz`,
+  images and the like go as they are. Each file version is compressed
+  once and kept in memory: a file of 256 KiB or more gets a fast brotli
+  pass (quality 5) at once and the best one (11) in the background, one
+  best pass at a time, and the CLI hub prepares all of `build/`, `web/`
+  and `host/` at start-up (every file's gzip and fast pass before any
+  best pass). The brotli window is 22 bits up to 4 MiB, then the
+  file's size, at most 24 (`brWindow`). The passes run on zlib's thread
+  pool, so the event loop (the switch) never waits for them; a file's
+  bytes are held only while a pass uses them. A Range request gets a
   range of the unencoded file. Chrome and Firefox offer brotli only to
   secure origins (https, localhost), so a phone on `http://<lan-ip>`
   gets gzip.
   The node worker hands the kernel's own fetch Response to
   `WebAssembly.compileStreaming` (progress is counted on a clone) and
   starts the kernel and root image downloads before `host/node.mjs`
-  loads.
+  loads. The first node's root image is `build/root.tar` or
+  `build/root.tar.gz`, whichever is cheaper (`fetchRootImage` in
+  `host/rootfetch.mjs`): it asks for both with HEAD at once and
+  downloads the tar only when it comes encoded with a known length at
+  most 0.9 of the `.gz`'s (`chooseRoot`), else the `.gz`; outside a
+  secure context (no brotli offered) it downloads the `.gz` without
+  asking. So a static host without the tar, or serving it as it is,
+  costs two HEADs and the `.gz`, and a phone on `http://<lan-ip>` makes
+  the one request it always made. Both images are the same tar, so the
+  tree, and the persistent state over it, does not depend on which one
+  was loaded. Progress (`progress`, `what` `kernel` or `root`) counts
+  decoded bytes against `X-Decoded-Length`, else an unencoded
+  `Content-Length`.
 - **Hub protocol** (`GET /ether/<grid>`, WebSocket): a binary message is
   one ethernet frame (14..1514 bytes), switched by destination MAC, flooded
   when unknown, broadcast or multicast, never echoed to its sender. A text
@@ -476,7 +493,7 @@ and `files` keyed `[grid, path]`; a commit is one transaction).
 ```sh
 node tools/build.mjs            # everything that is stale -> build/9back.wasm, build/9back-jit.wasm
 node host/cli.mjs [--jit]       # boot it under Node (Ctrl-] quits); --hub mode: JIT unless --no-jit
-node tools/mkseedroot.mjs       # root image from the seed (tools/root.proto; --full) -> build/root.tar.gz
+node tools/mkseedroot.mjs       # root image from the seed (tools/root.proto; --full) -> build/root.tar.gz and the same tar plain, build/root.tar (for the hub to compress)
 node host/cli.mjs --root build/root.tar.gz   # boot the stock way onto that tree (behind #Z) [--service cpu] [--key k] [--state dir]
 node tools/mkarm64.mjs          # rebuild the checked-in arm64 binaries in the 9front VM (QEMU)
 node --test test/               # tests

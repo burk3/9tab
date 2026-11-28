@@ -26,11 +26,14 @@
  * Files: `Cache-Control: no-cache` (every use revalidates, so a rebuilt
  * kernel is picked up at once), `ETag` from size and mtime and
  * `Last-Modified`, giving 304 for If-None-Match / If-Modified-Since.
- * Compressible types (COMPRESSIBLE: wasm, JS, HTML, CSS, SVG, JSON, text)
- * are sent brotli or gzip as Accept-Encoding allows (`Vary:
+ * Compressible types (COMPRESSIBLE: wasm, JS, HTML, CSS, SVG, JSON, text,
+ * plain tar) are sent brotli or gzip as Accept-Encoding allows (`Vary:
  * Accept-Encoding`; each encoding its own ETag), compressed once per file
  * version and kept in memory: a big file gets a fast brotli pass at once
- * and the best one in the background (the CLI prepares them all at start).
+ * and the best one in the background, one at a time (the CLI prepares them
+ * all at start, every file's quick encodings before any best pass). The
+ * passes run on zlib's thread pool, never blocking the event loop (and the
+ * switch on it); a file's bytes are held only while a pass uses them.
  * Range requests get ranges of the unencoded file.
  *
  * The switch learns MACs from frame sources with ageing; a MAC belongs to
@@ -101,7 +104,11 @@ export const COMPRESSIBLE = new Set(['.html', '.htm', '.js', '.mjs', '.css', '.j
 
 /** Files at least this big get a fast brotli pass first and the best one in the background. */
 const BIGFILE = 256 << 10;
-/** Brotli quality of the fast pass (about 70 ms for a 6.7 MB kernel) and of the best one (seconds). */
+/**
+ * Brotli quality of the fast pass and of the best one. A 5 MB kernel:
+ * about 50 ms and 7 s; the 22.5 MiB root tar: 0.2 s (3.06 MB) and 25 s
+ * (2.26 MB), on a desktop.
+ */
 const BR_FAST = 5, BR_BEST = 11;
 
 /**
@@ -132,6 +139,16 @@ export function negotiate(header) {
 	if (gz > 0) return 'gzip';
 	return 'identity';
 }
+
+/**
+ * The brotli window (log2 bytes) for an input of n bytes: brotli's
+ * default 22 (4 MiB) up to 4 MiB, then the input's size rounded up to a
+ * power of two, at most 24 (16 MiB), the largest that standard brotli
+ * decoders (every browser) take. A 22.5 MiB root tar: 2.26 MB at quality
+ * 11 with 24, 2.48 MB with 22.
+ * @param {number} n
+ */
+export const brWindow = (n) => Math.min(24, Math.max(22, Math.ceil(Math.log2(Math.max(n, 1)))));
 
 /** A file version: its size and modification time (to the microsecond), as an ETag body. @param {{ size: number, mtimeMs: number }} st */
 const versionOf = (st) => `${st.size.toString(16)}-${Math.round(st.mtimeMs * 1000).toString(16)}`;
@@ -575,7 +592,8 @@ export function createHub(opts = {}) {
 	 * @typedef {object} Encodings  the encodings of one version of one file
 	 * @property {string} ver       versionOf its stat
 	 * @property {number} size
-	 * @property {Promise<Buffer> | null} data  its bytes, read once
+	 * @property {Promise<Buffer> | null} data  its bytes, read once for the passes running at the same time
+	 * @property {number} users      passes using data; the bytes are let go when none is left
 	 * @property {Promise<Buffer | null> | null} gzip
 	 * @property {Promise<Buffer | null> | null} br       the fast pass (big files), or the only one
 	 * @property {Buffer | null} brBest   the best pass, once done
@@ -593,7 +611,7 @@ export function createHub(opts = {}) {
 		const ver = versionOf(st);
 		let e = encs.get(file);
 		if (!e || e.ver !== ver) {
-			e = { ver, size: st.size, data: null, gzip: null, br: null, brBest: null, best: null, small: st.size < BIGFILE };
+			e = { ver, size: st.size, data: null, users: 0, gzip: null, br: null, brBest: null, best: null, small: st.size < BIGFILE };
 			encs.set(file, e);
 		}
 		return e;
@@ -608,9 +626,24 @@ export function createHub(opts = {}) {
 		}));
 	}
 
+	/**
+	 * Run one pass on the file's bytes: they are read at most once for the
+	 * passes that overlap and let go when the last of them ends (a 22 MiB
+	 * root tar is not kept for a gzip asked for later; it is read again).
+	 * @template T @param {string} file @param {Encodings} e @param {(b: Buffer) => Promise<T>} fn @returns {Promise<T>}
+	 */
+	function withSource(file, e, fn) {
+		e.users++;
+		return source(file, e).then(fn).finally(() => { if (--e.users === 0) e.data = null; });
+	}
+
+	/*
+	 * zlib's callback forms run on the thread pool, a chunk at a time, so
+	 * the event loop (and the ether switch on it) goes on meanwhile.
+	 */
 	/** @param {Buffer} b @param {number} quality @returns {Promise<Buffer>} */
 	const brotli = (b, quality) => new Promise((res, rej) => zlib.brotliCompress(b, {
-		params: { [zlib.constants.BROTLI_PARAM_QUALITY]: quality, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: b.length },
+		params: { [zlib.constants.BROTLI_PARAM_QUALITY]: quality, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: b.length, [zlib.constants.BROTLI_PARAM_LGWIN]: brWindow(b.length) },
 	}, (err, z) => (err ? rej(err) : res(z))));
 	/** @param {Buffer} b @returns {Promise<Buffer>} */
 	const gzip = (b) => new Promise((res, rej) => zlib.gzip(b, { level: 9 }, (err, z) => (err ? rej(err) : res(z))));
@@ -621,13 +654,12 @@ export function createHub(opts = {}) {
 		if (e.best) return e.best;
 		return (e.best = bestChain = bestChain.then(async () => {
 			if (encs.get(file) !== e) return;
-			const z = await brotli(await source(file, e), BR_BEST);
+			const z = await withSource(file, e, (b) => brotli(b, BR_BEST));
 			stats.compressions.brBest++;
 			if (encs.get(file) === e && z.length < e.size) {
 				e.brBest = z;
 				e.br = null;
 			}
-			e.data = null;	/* read again if a gzip is still wanted */
 		}).catch(() => { if (encs.get(file) === e) encs.delete(file); }));
 	}
 
@@ -640,13 +672,13 @@ export function createHub(opts = {}) {
 	 */
 	async function encoded(file, e, coding) {
 		if (coding === 'gzip') {
-			const z = await (e.gzip ??= source(file, e).then(gzip).then((z) => { stats.compressions.gzip++; return z.length < e.size ? z : null; }));
+			const z = await (e.gzip ??= withSource(file, e, gzip).then((z) => { stats.compressions.gzip++; return z.length < e.size ? z : null; }));
 			return z && { body: z, tag: 'gz' };
 		}
 		if (e.brBest) return { body: e.brBest, tag: 'br' + BR_BEST };
 		queueBest(file, e);
 		const q = e.small ? BR_BEST : BR_FAST;
-		const p = (e.br ??= source(file, e).then((b) => brotli(b, q)).then((z) => { stats.compressions.br++; return z.length < e.size ? z : null; }));
+		const p = (e.br ??= withSource(file, e, (b) => brotli(b, q)).then((z) => { stats.compressions.br++; return z.length < e.size ? z : null; }));
 		const z = await p;
 		return z && { body: z, tag: 'br' + q };
 	}
@@ -671,14 +703,18 @@ export function createHub(opts = {}) {
 				} catch { /* gone */ }
 			}
 		}
+		/* every file's quick encodings first, then the best passes (a root tar's takes half a minute) */
+		/** @type {Promise<void>[]} */
+		const best = [];
 		for (const f of files) {
 			try {
 				const e = encodingsOf(f, await stat(f));
 				await encoded(f, e, 'gzip');
 				await encoded(f, e, 'br');
-				await queueBest(f, e);
+				best.push(queueBest(f, e));
 			} catch { /* changed or gone: done on demand */ }
 		}
+		await Promise.all(best);
 		o.log(`hub: encodings of ${files.length} files prepared`);
 	}
 
