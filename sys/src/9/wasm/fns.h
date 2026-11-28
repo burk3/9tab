@@ -62,10 +62,12 @@ extern void hostpoll(void);
 extern void hostprint(char*, int);
 extern void hostpanic(char*);
 extern void hostrandom(void*, ulong);
+extern _Noreturn void halt(void);
 
 /* uartwasm.c */
 extern void uartconsinit(void);
 extern void uartwasmintr(void);
+extern int uartwasmhold;
 
 /* devhost9p.c, selftest9p.c */
 extern void host9pintr(void);

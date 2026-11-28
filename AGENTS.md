@@ -28,6 +28,7 @@ something it states, change the statement in the same piece of work.
 | `web/` | The browser page(s). Static files, no bundler. |
 | `server/` | The hub server (static site + per-grid ethernet switch over WebSocket). Node `.mjs`, no dependencies. |
 | `tools/` | Build and image tools, Node `.mjs` scripts. |
+| `root/` | The root image overlay: files 9back adds to or replaces in the seed, at their root paths (see "Building and running"). |
 | `test/` | Tests, `node --test`. `test/guest/`: arm64 test programs (C), their binaries in `bin/` (built in the 9front VM by `test/guest/build.mjs`, with each one's output on real 9front as `bin/NAME.9front`). |
 | `vendor/` | Gitignored: downloaded toolchains, the 9front arm64 userland seed, anything fetched. |
 | `build/` | Gitignored: all build outputs (`build/9back.wasm`, `build/9back-jit.wasm`, root images, `build/seedfs/`: files extracted from the seed by `tools/seedget.mjs`). |
@@ -139,9 +140,9 @@ Imports (module `9back`; all pointers `u32`, `ptr,len` name bytes in kernel memo
 | --- | --- | --- | --- |
 | `host_log` | no | `(ptr, len)` | Console/kernel-print bytes (the uart TX path and early `print`). |
 | `host_panic` | no | `(ptr, len)` | Fatal message; host records it and the instance stops at its next suspension. |
-| `host_exit` | no | `(code)` | Halt/reboot request (0 halt, 2 reboot). After it the kernel parks in `host_idle`. |
+| `host_exit` | no | `(code)` | Halt/reboot request (0 halt, 2 reboot); `exited` resolves with reason `"halt"` or `"reboot"`. After it the kernel parks in `host_idle`. `exit()` (`/dev/reboot`, `reboot`, `fshalt -r`) is a reboot, as a 9front machine resets; `power off` on `#Z/pmctl` (`fshalt`, via `scram`) is a halt. |
 | `host_now` | no | `() -> f64` | Monotonic time in nanoseconds since boot (integer-valued f64). |
-| `host_wallclock` | no | `() -> f64` | Unix time in nanoseconds (boot wall clock only). |
+| `host_wallclock` | no | `() -> f64` | Unix time in nanoseconds: the boot wall clock (`todset`) and `#r/rtc`. |
 | `host_random` | no | `(ptr, len)` | Cryptographically random bytes. |
 | `host_cons_read` | no | `(ptr, len) -> i32` | Take up to `len` pending console input bytes; 0 if none. |
 | `host_idle` | **yes** | `(timeout_ms: f64)` | Park until the IRQ word is non-zero or the timeout passes (`<0`: no timeout). |
@@ -152,6 +153,9 @@ Imports (module `9back`; all pointers `u32`, `ptr,len` name bytes in kernel memo
 | `host_9p_write` | no | `(conn, ptr, len) -> i32` | Hand one complete T-message (copied once) to `conn`'s `request`. A reply returned at once is queued before this returns; a promised reply is queued when it settles, then IRQ bit 1 is raised; `null` queues nothing. Returns 0, or -1 for a closed or unknown `conn`. |
 | `host_9p_read` | no | `(conn, ptr, len) -> i32` | Move the oldest queued R-message into the buffer and return its length; 0 when none is queued; -1 for a closed or unknown `conn`. A reply longer than `len` is handed out in successive reads (`len` bytes each, then the rest), never merged with the next one. |
 | `host_9p_close` | no | `(conn)` | Drop the connection; replies still to come for it are discarded. |
+| `host_nvram_size` | no | `() -> i32` | Length of the nvram blob (`boot({ nvram: Uint8Array })`), or -1 when the host supplied none. |
+| `host_nvram_read` | no | `(off: f64, ptr, len) -> i32` | Copy up to `len` bytes of the blob from offset `off` into the buffer; returns the count (0 at or past the end), -1 without a blob. |
+| `host_nvram_write` | no | `(off: f64, ptr, len) -> i32` | Copy up to `len` bytes from the buffer into the blob at `off` (never past its end; the blob does not grow); returns the count, -1 without a blob. The host's `Uint8Array` is changed in place. |
 
 Exports:
 
@@ -165,11 +169,17 @@ Exports:
 IRQ bits: 0 console input. Later devices take the next free bit and add a row here.
 IRQ bit 1: host 9P, a promised reply was queued on some connection (`#Z` wakes its readers).
 
-Host 9P channel device `#Z` (`sys/src/9/wasm/devhost9p.c`, decision 10):
-one file `#Z/9p`; each open is a new connection (`host_9p_open`), a write
+Host device `#Z` (`sys/src/9/wasm/devhost9p.c`, decision 10):
+`#Z/9p`: each open is a new connection (`host_9p_open`), a write
 is exactly one well-framed T-message, a read returns one R-message
 (sleeping, interruptibly, until one is queued), close drops the
 connection. It is a 9P transport for `devmnt` like a pipe to a server.
+`#Z/nvram` (only when the host supplied a blob, mode 0660, the host
+owner's): reads and writes at any offset within the blob
+(`host_nvram_*`); boot with `nvram=#Z/nvram` and `factotum -S` takes the
+machine key from it. `#Z/pmctl` (write-only, the host owner's): `power off`
+halts (`host_exit(0)`); the root image's `cpurc.local`/`termrc.local` bind
+`#Z` after `/dev`, so stock `scram` (run by `fshalt`) finds `/dev/pmctl`.
 
 Switches resolve promises, so a kernel that never idles would run on
 microtasks alone; the host therefore resumes the next stack from a
@@ -204,14 +214,15 @@ the work that introduces them, in this section, before the code is written.
 node tools/build.mjs            # everything that is stale -> build/9back.wasm, build/9back-jit.wasm
 node host/cli.mjs [--jit]       # boot it under Node (Ctrl-] quits)
 node tools/mkseedroot.mjs       # root image from the seed (tools/root.proto; --full) -> build/root.tar.gz
-node host/cli.mjs --root build/root.tar.gz   # ... with that tree served behind #Z
+node host/cli.mjs --root build/root.tar.gz   # boot the stock way onto that tree (behind #Z) [--service cpu] [--key k]
+node tools/mkarm64.mjs          # rebuild the checked-in arm64 binaries in the 9front VM (QEMU)
 node --test test/               # tests
 ```
 
-`ZIG` (environment variable) names the zig binary; default: `vendor/zig/zig`
+`SEED` (environment variable) names the seed tar (default `vendor/seed/9front-arm64.tar`, else the main checkout's), for every tool that reads it. `ZIG` (environment variable) names the zig binary; default: `vendor/zig/zig`
 if it exists, else `zig` on PATH. The build must work on Windows (Git Bash
 or PowerShell), Linux and macOS: no `make`, no shell-only scripts, no
-symlinks, LF line endings everywhere.
+symlinks, LF line endings everywhere. No path component in the repository (or a tool's output tree) may be a Windows reserved name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, any case, any extension): where a tree mirrors Plan 9 paths (`root/`, `sys/`, `build/seedfs`) such a component is stored with one more leading underscore (`aux` -> `_aux`, `_aux` -> `__aux`), and `tools/hostpath.mjs` maps it back; `test/paths.test.mjs` enforces it.
 
 The kernel configuration is `sys/src/9/wasm/9back` (9front `mkdevc`
 syntax); `tools/build.mjs` generates `build/gen/conf.c`, `errstr.h` and
@@ -223,13 +234,39 @@ name; `dir/*`), linked into the kernel image. kwemu is `build/kwemu.o`
 by `tools/build-emu.mjs`, which build.mjs runs. Extra compiler flags:
 `CFLAGS` in the environment. Toolchain: zig 0.17.1 (clang 22).
 
-Until the root file system exists, `#/boot/boot` (`sys/src/9/wasm/boot`) is
-an rc script: it binds `/boot` on `/bin`, puts ramfs on `/rc` (for
-`/rc/lib/rcmain`) and `/tmp`, and runs rc on the console, through kbdfs
-unless the boot configuration says `kbdfs=0` (rc then reads the uart
-itself; the tests do that). Other configuration keys: `selftest=1` (the
+The boot is 9front's. `#/boot` holds what the arm64 qemu kernel's
+`bootdir` holds: `boot` (`sys/src/9/wasm/boot`, 9front's boot.c built in
+the VM by `tools/mkarm64.mjs`; provenance in `sys/src/9/boot/BINARIES`),
+`paqfs`, `factotum` (from the seed; build.mjs strips executables as
+mkrootall does) and `bootfs.paq`. `tools/build.mjs` makes
+`build/bootfs.paq` with `tools/mkpaqfs.mjs` (a host writer of paqfs(4)
+images) from `sys/src/9/boot/bootfs.proto` and `disk.proto` over the
+system root (`tools/rootsrc.mjs`: the seed with the overlay `root/`
+applied). `sys/src/9/boot/` holds bootrc and its method scripts forked
+from 9front; `host.rc` adds the method `host`: `nobootprompt=host` posts
+`#Z/9p` as `/srv/boot`, and everything after that (`/lib/namespace`,
+`/arm64/init`, cpurc/termrc) is stock. bootrc differs from 9front in two
+lines: `host` in its question, and factotum gets `-S` whenever `$nvram`
+is set (so a terminal with an nvram gets its key; without one, `-u` and
+`user=glenda` ask nothing). `host/rootimage.mjs` (`bootConf`) gives the
+keys an unattended boot needs: `console=0 nobootprompt=host
+service=terminal|cpu user=glenda` and `nvram=#Z/nvram` with an nvram;
+the host refuses `service=cpu` without an nvram (`checkBootConf`),
+since factotum -S would otherwise ask on the console. The console is the
+uart behind kbdfs (bootrc's `aux/kbdfs -q -s cons /dev/eia0`), on cpu
+servers and terminals alike. Other configuration keys: `selftest=1` (the
 kernel self-test before proc 0 enters user mode), `kstackreport=1` (print
-every new kernel-stack high-water mark).
+every new kernel-stack high-water mark). Without a root and
+`nobootprompt`, bootrc asks for the method, as 9front does.
+
+The overlay `root/` holds files 9back adds to or replaces in the root
+image (and the bootfs takes binaries from): a patched kbdfs
+(`sys/src/cmd/_aux/kbdfs`, built by `tools/mkarm64.mjs`), glenda's
+profile (stays on the console without a screen), a quiet screenrc,
+`cpurc.local`/`termrc.local` (bind `#Z` after `/dev`) and GMT as
+`/adm/timezone/local`. Attributes: `tools/rootsrc.mjs`. The host serves
+the image with `host/rootimage.mjs`: group membership from the image's
+`/adm/users`, attaches as the user the kernel names, permission checks on.
 
 ## Dialect
 

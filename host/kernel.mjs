@@ -15,6 +15,8 @@ import { host9pImports } from "./host9p.mjs";
  * @property {boolean} [jit]  run user code with kwemu's JIT tier; needs the
  *   kernel built with it (build/9back-jit.wasm); off by default
  * @property {import("./host9p.mjs").FsServer} [fs]  the 9P file server behind #Z (an Fs9p)
+ * @property {Uint8Array} [nvram]  the machine's nvram, #Z/nvram (absent if not given);
+ *   kernel writes change it in place, so a reboot with the same array keeps them
  */
 
 /**
@@ -231,6 +233,7 @@ export async function boot(opts) {
 			},
 			...host9pImports(opts.fs, {
 				mem: u8,
+				nvram: opts.nvram,
 				raise() {
 					if (result) return;
 					irqword()[0] |= IRQ_HOST9P;

@@ -29,6 +29,15 @@ pnp(void)
 	return &wasmuart;
 }
 
+/*
+ * Set when proc 0 enters user mode: from then on console input stays in
+ * the host's queue until someone has the uart open (#t/eia0, kbdfs), so
+ * input typed or piped before the console is up is not lost to the
+ * kernel's own console queue, which nobody reads.  Before that (the
+ * self-tests) it goes to the console as it always did.
+ */
+int uartwasmhold;
+
 /* IRQcons: drain the host's console input */
 void
 uartwasmintr(void)
@@ -36,6 +45,8 @@ uartwasmintr(void)
 	uchar buf[256];
 	int i, n;
 
+	if(uartwasmhold && !wasmuart.enabled)
+		return;
 	while((n = host_cons_read(HOSTPTR(buf), sizeof buf)) > 0){
 		if(!wasmuart.enabled && !wasmuart.console)
 			continue;
@@ -44,9 +55,11 @@ uartwasmintr(void)
 	}
 }
 
+/* someone opened the uart: take what the host held meanwhile */
 static void
 enable(Uart*, int)
 {
+	hostirqs |= IRQcons;
 }
 
 static void

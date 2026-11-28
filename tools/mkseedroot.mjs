@@ -3,10 +3,12 @@
 /**
  * Make a 9back root image from the 9front arm64 seed tar.
  *
- *   node tools/mkseedroot.mjs [--full] [--seed seed.tar] [--proto file] [-o out.tar[.gz]]
+ *   node tools/mkseedroot.mjs [--full] [--no-overlay] [--seed seed.tar] [--proto file] [-o out.tar[.gz]]
  *
  * The default is the "shell node" set chosen by tools/root.proto
- * (its header states the rule syntax); --full takes every member.
+ * (its header states the rule syntax); --full takes every member. The
+ * overlay root/ (files 9back adds or replaces; tools/rootsrc.mjs) is
+ * applied first and always included; --no-overlay leaves it out.
  * The seed is --seed, else $SEED, else S:/src/9back/vendor/seed/9front-arm64.tar
  * (vendor/seed/9front-arm64.tar of the main checkout). Members keep
  * the seed's modes, owners and mtimes (read and written with
@@ -20,8 +22,9 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { untar, tar } from '../host/tar.mjs';
+import { tar } from '../host/tar.mjs';
 import { globRe } from './mkroot.mjs';
+import { loadRootSource } from './rootsrc.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const DEFAULT_SEED = 'S:/src/9back/vendor/seed/9front-arm64.tar';
@@ -83,53 +86,45 @@ function chosen(rules, name, isdir) {
 }
 
 /**
- * Select seed members.
- * @param {Uint8Array} seed  the seed tar
+ * Select members of the system root (the seed with the overlay applied):
+ * those the rules choose (all with full), every overlay member, and the
+ * parents of each.
+ * @param {import('./rootsrc.mjs').RootSource} src
  * @param {{ full?: boolean, rules?: Rule[] }} opts
- * @returns {{ entries: import('../host/tar.mjs').TarInput[], files: number, dirs: number, bytes: number, skipped: string[] }}
+ * @returns {{ entries: import('../host/tar.mjs').TarInput[], files: number, dirs: number, bytes: number, overlay: string[] }}
  */
-export function selectSeed(seed, opts) {
+export function selectSeed(src, opts) {
 	const rules = opts.rules ?? parseProto(readFileSync(DEFAULT_PROTO, 'utf8'));
-	/** @type {Map<string, import('../host/tar.mjs').TarEntry>} */
-	const dirs = new Map();
 	/** @type {Set<string>} */
 	const want = new Set();
-	/** @type {import('../host/tar.mjs').TarEntry[]} */
-	const order = [];
-	const skipped = [];
-	for (const e of untar(seed)) {
-		if (e.type !== 'file' && e.type !== 'dir') { skipped.push(e.name); continue; }
+	for (const e of src.map.values()) {
 		if (e.name === '') continue;
-		if (e.type === 'dir') dirs.set(e.name, e);
-		order.push(e);
-		if (!opts.full && !chosen(rules, e.name, e.type === 'dir')) continue;
+		if (!opts.full && !e.overlay && !chosen(rules, e.name, e.type === 'dir')) continue;
 		want.add(e.name);
 		/* implied parents */
 		for (let p = e.name; (p = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '') !== '';)
 			want.add(p);
 	}
-	const res = { entries: /** @type {import('../host/tar.mjs').TarInput[]} */ ([]), files: 0, dirs: 0, bytes: 0, skipped };
+	const res = { entries: /** @type {import('../host/tar.mjs').TarInput[]} */ ([]), files: 0, dirs: 0, bytes: 0, overlay: src.overlaid };
 	/** @type {Set<string>} */
 	const emitted = new Set();
 	/** @param {string} name */
-	const emitDir = (name) => {
+	const emit = (name) => {
 		if (emitted.has(name)) return;
 		const parent = name.includes('/') ? name.slice(0, name.lastIndexOf('/')) : '';
-		if (parent) emitDir(parent);
+		if (parent) emit(parent);
 		emitted.add(name);
-		const d = dirs.get(name);
-		res.entries.push({ name, type: 'dir', mode: d ? d.mode & 0o777 : 0o775, uid: d?.uid ?? 'sys', gid: d?.gid ?? 'sys', mtime: d?.mtime ?? 0 });
-		res.dirs++;
+		const e = /** @type {import('./rootsrc.mjs').SrcEntry} */ (src.map.get(name));
+		if (e.type === 'dir') {
+			res.entries.push({ name, type: 'dir', mode: e.mode, uid: e.uid, gid: e.gid, mtime: e.mtime });
+			res.dirs++;
+		} else {
+			res.entries.push({ name, type: 'file', mode: e.mode, uid: e.uid, gid: e.gid, mtime: e.mtime, data: e.data });
+			res.files++;
+			res.bytes += /** @type {Uint8Array} */ (e.data).length;
+		}
 	};
-	for (const e of order) {
-		if (!want.has(e.name)) continue;
-		if (e.type === 'dir') { emitDir(e.name); continue; }
-		const parent = e.name.includes('/') ? e.name.slice(0, e.name.lastIndexOf('/')) : '';
-		if (parent) emitDir(parent);
-		res.entries.push({ name: e.name, type: 'file', mode: e.mode & 0o777, uid: e.uid, gid: e.gid, mtime: e.mtime, data: e.data });
-		res.files++;
-		res.bytes += e.data.length;
-	}
+	for (const name of src.map.keys()) if (want.has(name)) emit(name);
 	return res;
 }
 
@@ -142,20 +137,21 @@ export function gzip9(img) {
 
 /**
  * The root image as a tar.
- * @param {{ seed?: string, full?: boolean, proto?: string }} [opts]
+ * @param {{ seed?: string, full?: boolean, proto?: string, overlay?: string|null }} [opts]
+ *   overlay: the overlay directory (default root/), null for none
  */
 export function mkseedroot(opts = {}) {
-	const seed = new Uint8Array(readFileSync(seedPath(opts.seed)));
+	const { src, skipped } = loadRootSource({ seed: seedPath(opts.seed), overlay: opts.overlay });
 	const rules = opts.full ? [] : parseProto(readFileSync(opts.proto ?? DEFAULT_PROTO, 'utf8'));
-	const sel = selectSeed(seed, { full: opts.full, rules });
-	return { ...sel, tar: tar(sel.entries) };
+	const sel = selectSeed(src, { full: opts.full, rules });
+	return { ...sel, skipped, tar: tar(sel.entries) };
 }
 
 const MiB = (n) => `${(n / 1048576).toFixed(1)} MiB`;
 
 /** @param {string[]} argv */
 function main(argv) {
-	/** @type {{ seed?: string, full?: boolean, proto?: string }} */
+	/** @type {{ seed?: string, full?: boolean, proto?: string, overlay?: string|null }} */
 	const opts = {};
 	let out;
 	for (let i = 0; i < argv.length; i++) {
@@ -165,11 +161,12 @@ function main(argv) {
 			return argv[++i];
 		};
 		if (a === '--full') opts.full = true;
+		else if (a === '--no-overlay') opts.overlay = null;
 		else if (a === '--seed') opts.seed = val();
 		else if (a === '--proto') opts.proto = val();
 		else if (a === '-o') out = val();
 		else {
-			process.stderr.write('usage: node tools/mkseedroot.mjs [--full] [--seed seed.tar] [--proto file] [-o out.tar[.gz]]\n');
+			process.stderr.write('usage: node tools/mkseedroot.mjs [--full] [--no-overlay] [--seed seed.tar] [--proto file] [-o out.tar[.gz]]\n');
 			process.exit(2);
 		}
 	}
@@ -181,7 +178,7 @@ function main(argv) {
 	writeFileSync(out, /\.(t?gz)$/.test(out) ? gz : r.tar);
 	process.stdout.write(`mkseedroot: ${opts.full ? 'full' : 'shell node'} root: ${r.files} files, ${r.dirs} directories, ` +
 		`${MiB(r.bytes)} of file data; tar ${r.tar.length} bytes (${MiB(r.tar.length)}), gzip ${gz.length} bytes (${MiB(gz.length)}) -> ${out}` +
-		`${r.skipped.length ? `; skipped ${r.skipped.length} links/specials` : ''} (${((Date.now() - t0) / 1000).toFixed(1)} s)\n`);
+		`${r.overlay.length ? `; overlay: ${r.overlay.length} files` : ''}${r.skipped.length ? `; skipped ${r.skipped.length} links/specials` : ''} (${((Date.now() - t0) / 1000).toFixed(1)} s)\n`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -366,7 +366,7 @@ testraw(void)
 			n += snprint(names+n, sizeof names-n, "%s ", d.name);
 	}
 	cclose(c);
-	check(strcmp(names, "9p ") == 0, "raw: #Z lists 9p");
+	check(strcmp(names, "9p pmctl ") == 0, "raw: #Z lists 9p pmctl");
 
 	c = namec("#Z/9p", Aopen, ORDWR, 0);
 	if(waserror()){

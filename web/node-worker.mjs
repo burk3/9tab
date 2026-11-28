@@ -173,15 +173,11 @@ async function loadRoot(url) {
 		return undefined;
 	}
 	if (!res.ok || !res.body) throw new Error(`${new URL(url).pathname}: HTTP ${res.status}`);
-	const [{ gunzipMaybe }, { Tree, loadTar }, { Fs9p }] = await Promise.all([
-		import('../host/tar.mjs'), import('../host/rootfs.mjs'), import('../host/fs9p.mjs'),
-	]);
+	const { loadRootImage } = await import('../host/rootimage.mjs');
 	note('loading the root image');
-	const bytes = await gunzipMaybe(res.body);
-	const tree = new Tree({ uid: 'glenda' });
-	const r = loadTar(tree, bytes);
+	const r = await loadRootImage(res.body);
 	note(`root image: ${r.files} files, ${r.dirs} directories`);
-	return new Fs9p(tree);
+	return r.fs;
 }
 
 /**
@@ -210,23 +206,34 @@ async function start(m) {
 			loadKernel(wasmUrl),
 			m.role === 'first' ? loadRoot(rootUrl) : Promise.resolve(undefined),
 		]);
-		setState('booting');
-		t0 = performance.now();
-		kernel = await boot({
-			wasm: module,
-			conf: m.conf,
-			onConsole,
-			onPanic: () => {},
-			fs,
-			ether: port ?? undefined,
-		});
-		if (state === 'booting') setState('running');
-		postStats();
-		const r = await kernel.exited;
+		// the machine key: the first node's nvram (#Z/nvram) from the grid's join key
+		const { machineNvram, checkBootConf } = await import('../host/rootimage.mjs');
+		const key = /^gridkey=(\S+)$/m.exec(m.conf)?.[1];
+		const nvram = fs && key && /^nvram=/m.test(m.conf) ? machineNvram({ key }) : undefined;
+		checkBootConf(m.conf, nvram);
+		let r;
+		for (;;) {
+			setState('booting');
+			t0 = performance.now();
+			kernel = await boot({
+				wasm: module,
+				conf: m.conf,
+				onConsole,
+				onPanic: () => {},
+				fs,
+				nvram,
+				ether: port ?? undefined,
+			});
+			if (state === 'booting') setState('running');
+			postStats();
+			r = await kernel.exited;
+			// reboot: boot again on the same tree and nvram (the tab's machine)
+			if (r.reason !== 'reboot') break;
+			note('the kernel rebooted; booting again');
+		}
 		drain();
 		if (r.reason === 'panic') setState('panicked', r.message);
 		else if (r.reason === 'trap') setState('trapped', r.message);
-		else if (r.reason === 'reboot') setState('halted', 'the kernel asked to reboot; reload the page to boot again');
 		else if (r.reason === 'stopped') setState('stopped');
 		else setState('halted');
 		postStats();

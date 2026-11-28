@@ -1,0 +1,4 @@
+#!/bin/rc
+# 9back: the host device after /dev: pmctl, which scram (fshalt) uses to
+# power off, and nvram
+bind -qa '#Z' /dev

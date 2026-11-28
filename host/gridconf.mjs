@@ -268,10 +268,11 @@ export function nodeConf(p) {
 		'sysname=' + p.name,
 		'service=' + (p.role === 'term' ? 'terminal' : 'cpu'),
 		'user=glenda',
-		'grid=' + p.grid,
-		'gridrole=' + p.role,
-		'gridkey=' + p.key,
 	];
+	// the first node boots the stock way onto the root it serves itself
+	// (bootrc's host method, #Z/9p), its machine key in #Z/nvram
+	if (p.role === 'first') lines.push('nobootprompt=host', 'nvram=#Z/nvram');
+	lines.push('grid=' + p.grid, 'gridrole=' + p.role, 'gridkey=' + p.key);
 	const extra = cleanConf(p.conf ?? '');
 	if (extra) lines.push(...extra.split('\n'));
 	return lines.join('\n') + '\n';

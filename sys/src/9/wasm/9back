@@ -15,6 +15,8 @@ dev
 	host9p	selftest9p
 	tls
 	cap
+	sd
+	rtc
 
 link
 
@@ -25,34 +27,14 @@ misc
 port
 	int cpuserver = 0;
 
-# #/boot (devroot's boot directory): a host file, then the name it has
-# there (default: the file's base name).  seed:/path is a path in the
-# 9front arm64 userland tar (vendor/seed, extracted by tools/seedget.mjs).
+# #/boot (devroot's boot directory), as 9front's arm64 qemu kernel's
+# bootdir: boot, paqfs, factotum and bootfs.paq.  A host file, then the
+# name it has there (default: the file's base name); seed:/path is a path
+# in the 9front arm64 userland tar (vendor/seed, extracted by
+# tools/seedget.mjs).  Executables are stripped, as by mkrootall.
+# build/bootfs.paq is made by tools/build.mjs from ../boot/*.proto.
 bootdir
 	sys/src/9/wasm/boot	boot
-	seed:/arm64/bin/rc
-	seed:/rc/lib/rcmain
-	seed:/arm64/bin/bind
-	seed:/arm64/bin/cat
-	seed:/arm64/bin/echo
-	seed:/arm64/bin/ls
-	seed:/arm64/bin/mount
-	seed:/arm64/bin/unmount
-	seed:/arm64/bin/ps
-	seed:/arm64/bin/sleep
-	seed:/arm64/bin/test
-	seed:/arm64/bin/wc
-	seed:/arm64/bin/sed
-	seed:/arm64/bin/seq
-	seed:/arm64/bin/date
-	seed:/arm64/bin/grep
-	seed:/arm64/bin/xd
-	seed:/arm64/bin/cmp
-	seed:/arm64/bin/time
-	seed:/arm64/bin/mkdir
-	seed:/arm64/bin/rm
-	seed:/arm64/bin/hoc
-	seed:/arm64/bin/aux/kbdfs
-	seed:/arm64/bin/ramfs
-	seed:/arm64/bin/cp
-	test/guest/bin/*
+	seed:/arm64/bin/paqfs
+	seed:/arm64/bin/auth/factotum
+	build/bootfs.paq	bootfs.paq

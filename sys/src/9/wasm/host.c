@@ -60,14 +60,26 @@ hostprint(char *s, int n)
 }
 
 /*
- * Halt (0) or reboot (2): the host stops the instance at its next
- * suspension; park there.
+ * exit: the machine resets, as a 9front machine does (rebootcmd's
+ * exit(0) for /dev/reboot, reboot()'s exit(2), panic's exit(1) after
+ * host_panic): the host sees a reboot request.  halt: power off
+ * (#Z/pmctl).  The host stops the instance at its next suspension;
+ * park there.
  */
 _Noreturn void
-exit(int code)
+exit(int)
 {
 	splhi();
-	host_exit(code == 2 ? 2 : 0);
+	host_exit(2);
+	for(;;)
+		host_idle(-1);
+}
+
+_Noreturn void
+halt(void)
+{
+	splhi();
+	host_exit(0);
 	for(;;)
 		host_idle(-1);
 }

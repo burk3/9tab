@@ -8,7 +8,8 @@
 # expands into one rule per alternative.  A glob ending in '/' matches
 # directories only (a mount point or skeleton directory, without its
 # contents).  The parents of every included member are included too,
-# with their seed modes and owners.
+# with their seed modes and owners.  The overlay root/ (files 9back adds
+# or replaces) is applied to the seed first and always included.
 
 # the directory skeleton and mount points: every top-level directory
 # (bin, boot, dev, env, fd, mnt, n, net, net.alt, proc, root, shr,
@@ -42,7 +43,7 @@
 + arm64/init
 + arm64/bin/{rc,cat,cp,mv,rm,ls,mkdir,echo,date,sleep,test,pwd,bind,mount,unmount,ns}
 + arm64/bin/{cmp,diff,du,wc,sort,uniq,tail,tr,tee,touch,xargs,basename,cleanname,chmod,chgrp}
-+ arm64/bin/{file,mtime,read,seq,time,dd,xd,sum,md5sum,sha1sum,crc32,strings,split,join,comm,fmt,p,hoc,ascii,seconds,lock}
++ arm64/bin/{file,mtime,read,seq,time,dd,xd,sum,md5sum,sha1sum,crc32,strings,split,join,comm,fmt,p,hoc,ascii,seconds,lock,syscall}
 + arm64/bin/{grep,sed,awk,ed,sam,tar,gzip,gunzip,ps}
 
 # 9P, remote access, the web client behind hget
@@ -55,4 +56,4 @@
 + arm64/bin/ip/{ipconfig,dhcpd,dhcpclient,dhcpleases,linklocal,ping,traceroute,rexexec,telnetd,tftpd,udpecho,hogports}
 + arm64/bin/ndb/**
 - arm64/bin/ndb/{dnsdebug,dnsgetip}
-+ arm64/bin/aux/{listen,listen1,getflags,usage,stub,9pcon,timesync,rdwr,write,data2s,lines}
++ arm64/bin/aux/{listen,listen1,getflags,usage,stub,9pcon,timesync,rdwr,write,data2s,lines,acpi}

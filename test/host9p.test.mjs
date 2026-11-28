@@ -188,7 +188,7 @@ test("#Z through devmnt: files, directories, wstat, errors, lazy replies, flush,
 	const out = await run("console=0\nselftest9p=1\n", (t) => DONE.test(t), rec);
 	const say = (s) => console.log(`# ${s.replace(/^selftest9p: /, "")}`);
 
-	assert.match(line(out, "raw"), /^selftest9p: raw ok: #Z lists '9p ', 3 malformed writes rejected/);
+	assert.match(line(out, "raw"), /^selftest9p: raw ok: #Z lists '9p pmctl ', 3 malformed writes rejected/);
 	assert.match(line(out, "mount /n"), /ok: flags MREPL\|MCREATE\|MCACHE$/);
 	assert.match(line(out, "mount /mnt"), /ok: flags MREPL\|MCREATE$/);
 	assert.match(line(out, "small"), /^selftest9p: small ok/);

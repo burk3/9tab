@@ -1,0 +1,14 @@
+#!/bin/rc
+# 9back: the root file system is the host's, a 9P connection on
+# #Z/9p (nobootprompt=host), posted as /srv/boot like local.rc's
+# file servers
+
+fn confighost{
+}
+
+fn connecthost{
+	echo 0 >/srv/boot <>'#Z/9p'
+}
+
+mhost=(confighost connecthost)
+mt=(mhost $mt)

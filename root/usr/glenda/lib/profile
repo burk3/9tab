@@ -1,0 +1,35 @@
+bind -a $home/bin/rc /bin
+bind -a $home/bin/$cputype /bin
+if(! syscall create /tmp/xxx 1 0666 >[2]/dev/null)
+	ramfs	# in case we're running off a cd
+font=/lib/font/bit/vga/unicode.font
+switch($service){
+case terminal
+	prompt=('term% ' '	')
+	fn term%{ $* }
+	# 9back: a terminal without a screen (no #i, no #m) stays on the console
+	if(test -e '#i' && test -e '#m'){
+		if(! webcookies >[2]/dev/null)
+			webcookies -f /tmp/webcookies
+		webfs
+		plumber
+		echo -n accelerated > '#m/mousectl'
+		echo -n 'res 3' > '#m/mousectl'
+		rio -i riostart
+	}
+	if not
+		exec rc -i
+case cpu
+	bind /mnt/term/dev/cons /dev/cons
+	bind -q /mnt/term/dev/consctl /dev/consctl
+	>[2] /dev/null {
+		cp /dev/sysname /mnt/term/dev/label
+		if(test -s /mnt/term/env/wsys)
+			wsys=/mnt/term^`{cat /mnt/term/env/wsys}
+	} 
+	bind -a /mnt/term/dev /dev
+	prompt=('cpu% ' '	')
+	fn cpu%{ $* }
+case con
+	prompt=('cpu% ' '	')
+}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Extract named paths from the 9front arm64 userland seed tar
-// (vendor/seed/9front-arm64.tar) into a directory, keeping modes.
+// (vendor/seed/9front-arm64.tar, or $SEED) into a directory, keeping modes.
 //
 //	node tools/seedget.mjs [-t seed.tar] [-o build/seedfs] path...
 //
@@ -12,9 +12,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { untar } from "../host/tar.mjs";
+import { encodePath } from "./hostpath.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const SEEDTAR = path.join(ROOT, "vendor", "seed", "9front-arm64.tar");
+/** The seed tar: $SEED, else this tree's vendor/seed, else the main checkout's (as tools/mkseedroot.mjs seedPath). */
+export const SEEDTAR = process.env.SEED
+	?? [path.join(ROOT, "vendor", "seed", "9front-arm64.tar"), "S:/src/9back/vendor/seed/9front-arm64.tar"].find((p) => fs.existsSync(p))
+	?? path.join(ROOT, "vendor", "seed", "9front-arm64.tar");
 export const SEEDFS = path.join(ROOT, "build", "seedfs");
 
 /**
@@ -31,14 +35,14 @@ export function seedget(want, opts = {}) {
 	try { have = JSON.parse(fs.readFileSync(stamp, "utf8")); } catch {}
 	const tarst = fs.statSync(tarfile);
 	const key = `${tarst.size} ${tarst.mtimeMs}`;
-	const missing = names.filter((n) => have[n] !== key || !fs.existsSync(path.join(out, n)));
+	const missing = names.filter((n) => have[n] !== key || !fs.existsSync(path.join(out, encodePath(n))));
 	const got = new Set();
 	if (missing.length > 0) {
 		const bytes = new Uint8Array(fs.readFileSync(tarfile));
 		for (const e of untar(bytes)) {
 			const hit = missing.find((n) => e.name === n || e.name.startsWith(n + "/"));
 			if (hit === undefined) continue;
-			const dst = path.join(out, e.name);
+			const dst = path.join(out, encodePath(e.name));
 			if (e.type === "dir") {
 				fs.mkdirSync(dst, { recursive: true });
 			} else if (e.type === "file") {
@@ -56,7 +60,7 @@ export function seedget(want, opts = {}) {
 		fs.mkdirSync(out, { recursive: true });
 		fs.writeFileSync(stamp, JSON.stringify(have, null, 1));
 	}
-	return names.map((n) => path.join(out, n));
+	return names.map((n) => path.join(out, encodePath(n)));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

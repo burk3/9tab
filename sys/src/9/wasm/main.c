@@ -204,6 +204,7 @@ init0(void)
 	strcpy((char*)&frame[4], "boot");
 	copyout(usp, frame, sizeof frame);
 
+	uartwasmhold = 1;
 	splhi();
 	touser(usp);
 }

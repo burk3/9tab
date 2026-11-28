@@ -11,8 +11,12 @@ import { boot } from "../host/kernel.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WASM = path.join(ROOT, "build", "9back.wasm");
-/* proc 0 goes on to user mode: initcode, /boot/boot, an rc prompt */
-const PROMPT = /\n% $/;
+/*
+ * proc 0 goes on to user mode: initcode, /boot/boot, paqfs, bootrc;
+ * with no root (no host file server, no nobootprompt) bootrc asks for
+ * the boot method, as 9front does
+ */
+const PROMPT = /bootargs is \(host, tcp, tls, il, local!device\)\[\] $/;
 
 /**
  * Boot with conf; call onText(all output so far, kernel) on output;
@@ -50,8 +54,15 @@ async function run(conf, until, onText = () => {}, ms = 30000) {
 	return { out: out.replace(/\r\n/g, "\n"), stats };
 }
 
-test("boot reaches the rc prompt", async () => {
-	const { out } = await run("console=0\n", (t) => PROMPT.test(t));
+test("boot reaches bootrc's question; !rc is a shell in the boot namespace", async () => {
+	let sent = false;
+	const { out } = await run("console=0\n", (t) => sent && /\n% $/.test(t), (t, k) => {
+		if (!sent && k && PROMPT.test(t)) {
+			sent = true;
+			k.input("!rc\n");
+		}
+	});
+	assert.match(out, /^bootfs: /m);
 	assert.match(out, /\nPlan 9\n/);
 	assert.match(out, /\d+M memory: \d+M kernel data, \d+M user/);
 	assert.doesNotMatch(out, /panic/);

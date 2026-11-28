@@ -129,7 +129,8 @@ test('describeDevice and deviceSummary', () => {
 
 test('nodeConf', () => {
 	assert.equal(nodeConf({ role: 'first', name: 'fs', grid: G, key: K }),
-		`console=0\nsysname=fs\nservice=cpu\nuser=glenda\ngrid=${G}\ngridrole=first\ngridkey=${K}\n`);
+		`console=0\nsysname=fs\nservice=cpu\nuser=glenda\nnobootprompt=host\nnvram=#Z/nvram\ngrid=${G}\ngridrole=first\ngridkey=${K}\n`);
+	assert.doesNotMatch(nodeConf({ role: 'cpu', name: 'c', grid: G, key: K }), /nobootprompt|nvram/);
 	assert.match(nodeConf({ role: 'cpu', name: 'cpu-1a2b', grid: G, key: K }), /^service=cpu$/m);
 	const t = nodeConf({ role: 'term', name: 'term-1', grid: G, key: K, conf: 'selftest=1\nbad line\n*debug=1' });
 	assert.match(t, /^service=terminal$/m);

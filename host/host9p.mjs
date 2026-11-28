@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 /**
- * Host side of the kernel's 9P channel device `#Z` (AGENTS.md "Host
- * interface": host_9p_open/write/read/close, IRQ bit 1). Used by
- * host/kernel.mjs for `boot({ fs })`.
+ * Host side of the kernel's host device `#Z` (AGENTS.md "Host
+ * interface": host_9p_open/write/read/close, IRQ bit 1, and
+ * host_nvram_size/read/write). Used by host/kernel.mjs for
+ * `boot({ fs, nvram })`.
  *
  * `fs` is an `Fs9p` (host/fs9p.mjs) or anything with
  * `connection() -> { request(Uint8Array) -> Uint8Array | Promise<Uint8Array|null> }`.
@@ -46,6 +47,7 @@ function rerror(t, e) {
  * The `9back` imports for `#Z`.
  * @param {FsServer | null | undefined} fs
  * @param {object} env
+ * @param {Uint8Array} [env.nvram]  #Z/nvram's contents, changed in place by writes
  * @param {() => Uint8Array} env.mem  current view of kernel memory
  * @param {() => void} env.raise  set IRQ bit 1 and wake the kernel
  * @param {(msg: string) => void} [env.warn]
@@ -118,6 +120,27 @@ export function host9pImports(fs, env) {
 				c.q.shift();
 				c.off = 0;
 			}
+			return k;
+		},
+		host_nvram_size() {
+			return env.nvram ? env.nvram.length : -1;
+		},
+		/** @param {number} off @param {number} p @param {number} n */
+		host_nvram_read(off, p, n) {
+			const nv = env.nvram;
+			if (!nv) return -1;
+			if (!(off >= 0) || off >= nv.length) return 0;
+			const k = Math.min(n >>> 0, nv.length - off);
+			env.mem().set(nv.subarray(off, off + k), p >>> 0);
+			return k;
+		},
+		/** @param {number} off @param {number} p @param {number} n */
+		host_nvram_write(off, p, n) {
+			const nv = env.nvram;
+			if (!nv) return -1;
+			if (!(off >= 0) || off >= nv.length) return 0;
+			const k = Math.min(n >>> 0, nv.length - off);
+			nv.set(env.mem().subarray(p >>> 0, (p >>> 0) + k), off);
 			return k;
 		},
 		/** @param {number} id */
