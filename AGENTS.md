@@ -170,6 +170,25 @@ something it states, change the statement in the same piece of work.
   holds no cluster state beyond who is connected. With no hub server (the
   site on any static host), grids still work between tabs of one browser
   over `BroadcastChannel`.
+- **Serving files**: every file is `Cache-Control: no-cache` (each use
+  revalidates, so a rebuilt kernel is fetched at once) with an `ETag`
+  (size and mtime) and `Last-Modified`; `If-None-Match` and
+  `If-Modified-Since` give 304. Compressible types (`COMPRESSIBLE` in
+  `server/hub.mjs`: wasm, JS, HTML, CSS, SVG, JSON, text) go brotli
+  where `Accept-Encoding` allows, else gzip, else as they are (`Vary:
+  Accept-Encoding`, each encoding its own ETag, `X-Decoded-Length` the
+  unencoded size for download progress); `.gz`, images and the like go
+  as they are. Each file version is compressed once and kept in memory:
+  a file of 256 KiB or more gets a fast brotli pass (quality 5) at once
+  and the best one (11) in the background, and the CLI hub prepares all
+  of `build/`, `web/` and `host/` at start-up. A Range request gets a
+  range of the unencoded file. Chrome and Firefox offer brotli only to
+  secure origins (https, localhost), so a phone on `http://<lan-ip>`
+  gets gzip.
+  The node worker hands the kernel's own fetch Response to
+  `WebAssembly.compileStreaming` (progress is counted on a clone) and
+  starts the kernel and root image downloads before `host/node.mjs`
+  loads.
 - **Hub protocol** (`GET /ether/<grid>`, WebSocket): a binary message is
   one ethernet frame (14..1514 bytes), switched by destination MAC, flooded
   when unknown, broadcast or multicast, never echoed to its sender. A text
@@ -303,7 +322,11 @@ under `dev` plus its `devX.c`. Its `bootdir` section lists the files of
 name; `dir/*`), linked into the kernel image. kwemu is `build/kwemu.o`
 (`build/kwemu-jit.o` in `9back-jit.wasm`, linked `--export-table`), built
 by `tools/build-emu.mjs`, which build.mjs runs. Extra compiler flags:
-`CFLAGS` in the environment. Toolchain: zig 0.17.1 (clang 22).
+`CFLAGS` in the environment. The modules are linked `--strip-debug`
+(no DWARF; the name section stays, so traps name their functions);
+`WASMDEBUG=1` in the environment keeps the DWARF. `node
+tools/wasmsections.mjs [module...]` lists a module's sections, raw and
+compressed, and the `#/boot` files in its data. Toolchain: zig 0.17.1 (clang 22).
 
 The boot is 9front's. `#/boot` holds what the arm64 qemu kernel's
 `bootdir` holds: `boot` (`sys/src/9/wasm/boot`, 9front's boot.c built in
