@@ -43,8 +43,15 @@ function setState(s, message) {
 	post({ t: 'state', state: s, message });
 }
 
-/** @param {string} text */
-const note = (text) => post({ t: 'note', text });
+/**
+ * A note goes after the console output before it, so the page shows them
+ * in the order they happened.
+ * @param {string} text
+ */
+const note = (text) => {
+	drain();
+	post({ t: 'note', text });
+};
 
 // ---- console batching ----
 
@@ -265,14 +272,14 @@ async function start(m) {
 			state: persist ? new IdbStore(m.grid) : undefined,
 			screen: m.screen ? makeScreen(m.screen) : undefined,
 			onConsole,
-			onState(s) {
+			onState(s, why) {
 				if (s === 'booting') {
 					t0 = performance.now();
 					setState('booting');
 				} else if (s === 'running') {
 					setState('running');
 					postStats();
-				} else if (s === 'rebooting')
+				} else if (s === 'rebooting' && why !== 'host')	/* the host's own reboots: its console line said why */
 					note('the kernel rebooted; booting again');
 			},
 			onAddress(ip) {

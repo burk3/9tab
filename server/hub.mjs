@@ -13,9 +13,9 @@
  *                          to the learned port, flooded when unknown,
  *                          broadcast or multicast, never echoed to its
  *                          sender. Text message = JSON control: the node
- *                          sends {"t":"hello",mac,name,role,device} (and
+ *                          sends {"t":"hello",mac,name,role,device,boot} (and
  *                          {"t":"bye"} before leaving); the hub sends every
- *                          node {"t":"peers","peers":[{id,mac,name,role,
+ *                          node {"t":"peers","peers":[{id,mac,name,role,boot,
  *                          device,since}]} whenever the list changes. The
  *                          hub pings every 5 s and drops a socket silent
  *                          for 15 s.
@@ -171,6 +171,7 @@ const versionOf = (st) => `${st.size.toString(16)}-${Math.round(st.mtimeMs * 100
  * @property {string} name
  * @property {string} role
  * @property {object} device
+ * @property {string} boot  the node's current kernel boot (host/node.mjs), '' unknown
  * @property {number} since
  * @property {Set<number>} macs
  * @property {number} lastSeen
@@ -239,7 +240,7 @@ export function createHub(opts = {}) {
 
 	/** @param {any} g */
 	function peersOf(g) {
-		return [...g.conns].map((c) => ({ id: c.id, mac: c.mac, name: c.name, role: c.role, device: c.device, since: c.since }))
+		return [...g.conns].map((c) => ({ id: c.id, mac: c.mac, name: c.name, role: c.role, device: c.device, boot: c.boot, since: c.since }))
 			.sort((a, b) => a.since - b.since || (a.id < b.id ? -1 : 1));
 	}
 
@@ -289,7 +290,7 @@ export function createHub(opts = {}) {
 		if (!m || typeof m !== 'object') return;
 		const g = c.grid;
 		if (m.t === 'hello') {
-			const before = JSON.stringify([c.mac, c.name, c.role, c.device]);
+			const before = JSON.stringify([c.mac, c.name, c.role, c.device, c.boot]);
 			const k = parseMacKey(m.mac);
 			if (k >= 0) {
 				const own = g.owner.get(k);
@@ -298,11 +299,12 @@ export function createHub(opts = {}) {
 			}
 			if ('name' in m) c.name = str(m.name, 64);
 			if ('role' in m) c.role = str(m.role, 16);
+			if ('boot' in m) c.boot = str(m.boot, 32);
 			if ('device' in m) {
 				const d = m.device;
 				c.device = d && typeof d === 'object' && !Array.isArray(d) && JSON.stringify(d).length <= 1024 ? d : {};
 			}
-			if (JSON.stringify([c.mac, c.name, c.role, c.device]) !== before) publishPeers(g);
+			if (JSON.stringify([c.mac, c.name, c.role, c.device, c.boot]) !== before) publishPeers(g);
 		} else if (m.t === 'bye') {
 			c.close(1000);
 		}
@@ -340,7 +342,7 @@ export function createHub(opts = {}) {
 		const td = new TextDecoder('utf-8', { fatal: true });
 		/** @type {Conn} */
 		const c = /** @type {any} */ ({
-			id: randomHex(), grid: g, addr, mac: '', name: '', role: '', device: {}, since: nextSince(),
+			id: randomHex(), grid: g, addr, mac: '', name: '', role: '', device: {}, boot: '', since: nextSince(),
 			macs: new Set(), lastSeen: o.now(), closed: false,
 		});
 		let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);

@@ -6,50 +6,16 @@
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
-import { spawn } from "node:child_process";
-import { Node, missing, ROOT } from "./helpers/console.mjs";
+import { missing, ROOT } from "./helpers/console.mjs";
+import { ProcNode } from "./helpers/procnode.mjs";
 import { createHub } from "../server/hub.mjs";
 
 const skip = missing();
 const G = "hubgridtest0000000000A";
 const KEY = "hub-grid-test-key-012345";
 
-/** a node in its own process: the console is its stdin/stdout */
-class ProcNode extends Node {
-	/** @param {string} url @param {'first'|'cpu'|'term'} role @param {string} name */
-	constructor(url, role, name) {
-		super({ service: role === "term" ? "terminal" : "cpu" });
-		this.args = [path.join(ROOT, "host", "cli.mjs"), "--hub", url, "--grid", G, "--key", KEY, "--role", role, "--name", name, ...(process.env.GRID_JIT === "0" ? ["--no-jit"] : [])];
-		this.err = "";
-	}
-
-	async start() {
-		this.t0 = performance.now();
-		const child = spawn(process.execPath, this.args, { stdio: ["pipe", "pipe", "pipe"] });
-		this.child = child;
-		child.stdout.on("data", (b) => {
-			this.text += this.dec.decode(b, { stream: true }).replaceAll("\r\n", "\n");
-			for (const w of this.waiters.splice(0)) w();
-		});
-		child.stderr.on("data", (b) => {
-			this.err += b;
-			const m = /cli: \S+ is (\S+)/.exec(this.err);
-			if (m) this.ip = m[1];
-		});
-		const exited = new Promise((r) => child.on("exit", (code) => r({ reason: "stopped", code })));
-		exited.then((r) => {
-			this.exit = r;
-			for (const w of this.waiters.splice(0)) w();
-		});
-		this.k = { input: (s) => child.stdin.write(s), stop: () => child.kill(), exited };
-		await this.until((t) => (this.o.service === "cpu" ? /# $/ : /term% $/).test(t), 0, 240000);
-		this.bootms = performance.now() - this.t0;
-		await this.quiet(800, 15000);
-		await this.type(`prompt=('9b'^'% ' '	')`);
-		return this;
-	}
-}
+/** @param {string} url @param {"first"|"cpu"|"term"} role @param {string} name */
+const procNode = (url, role, name) => new ProcNode({ url, grid: G, key: KEY, role, name });
 
 describe("grid over the hub server, a process per node", { skip: skip ?? false }, () => {
 	let hub, url;
@@ -65,11 +31,11 @@ describe("grid over the hub server, a process per node", { skip: skip ?? false }
 	});
 
 	test("first node, a cpu node and a terminal; rcpu and the shared root across processes", async () => {
-		const first = new ProcNode(url, "first", "fs");
+		const first = procNode(url, "first", "fs");
 		nodes.push(first);
 		await first.start();
-		const cpu = new ProcNode(url, "cpu", "cpu-a");
-		const term = new ProcNode(url, "term", "term-a");
+		const cpu = procNode(url, "cpu", "cpu-a");
+		const term = procNode(url, "term", "term-a");
 		nodes.push(cpu, term);
 		await Promise.all([cpu.start(), term.start()]);
 		console.log(`# processes: first node ${first.bootms.toFixed(0)} ms, cpu ${cpu.bootms.toFixed(0)} ms, terminal ${term.bootms.toFixed(0)} ms to their prompts`);

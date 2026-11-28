@@ -190,10 +190,33 @@ something it states, change the statement in the same piece of work.
   tree as a `.tar.gz`.
 - **Failure**: a joiner whose key is wrong prints tlsclient's
   `auth_proxy ... bad key` three times, then `bootrc: tls boot failed 3
-  times; powering off` and halts. When the first node leaves the grid,
-  a joiner's console says so (`host/follow.mjs`); its programs block on
-  the lost root. When a first node is back the joiner boots again. A
-  kernel reboot boots again on the same tree, nvram and port.
+  times; powering off` and halts. A joiner's host follows the first
+  node and its own link (`host/follow.mjs`). When the first node leaves
+  the grid while the joiner is connected, its console says so (`the
+  first node has left the grid ...`); its programs block on the lost
+  root, and when a first node is back the joiner boots again (`the first
+  node is back: booting again`). When the joiner's own link goes (its
+  WebSocket drops; its BroadcastChannel presence finds its worker was
+  frozen) its console says `this node has lost its connection to the
+  grid: reconnecting`, and `this node is connected to the grid again`
+  once it is back; meanwhile it says nothing about the first node, and
+  it does not reboot: 9front's TCP keeps the root connection through
+  a short outage (the first node's side, accepted by aux/listen, has
+  keepalive on and gives up after 3 unanswered probes 2 minutes apart:
+  6 to 8 minutes of silence; one with data in flight also after its
+  longest backoff, 9 minutes). Back on the grid, a first node
+  missing from the view is gone, as above. The joiner boots again onto
+  the root, after a line saying why, when the root it booted from is
+  dead: the first node's hello has a `boot` other than the one the
+  joiner knew (`the first node has booted again: this node's root is
+  gone; booting again`: a new kernel has no connections from before),
+  or the root connection (the latest one to the first node's tcp17020
+  that it accepted, not ended by a FIN) is reset by either end, seen
+  in the joiner's frames (`the first node has dropped this node's
+  connection to the root: booting again`); that reset comes when the
+  joiner next sends on the connection (its next use of the root, or an
+  interrupt of a program still waiting on it). A kernel reboot boots
+  again on the same tree, nvram and port.
 - **Joining** is opening the join URL, which the grid page's QR code
   encodes: `<origin>/join#grid=<id>&key=<secret>&role=<cpu|term>`
   (`&screen=0`: a terminal without a screen).
@@ -227,9 +250,10 @@ something it states, change the statement in the same piece of work.
 - **Hub protocol** (`GET /ether/<grid>`, WebSocket): a binary message is
   one ethernet frame (14..1514 bytes), switched by destination MAC, flooded
   when unknown, broadcast or multicast, never echoed to its sender. A text
-  message is JSON control: the node sends `{"t":"hello","mac","name","role","device":{...}}`
-  after connecting and whenever those change; the hub sends every node
-  `{"t":"peers","peers":[{id,mac,name,role,device,since}]}` on every change.
+  message is JSON control: the node sends `{"t":"hello","mac","name","role","device":{...},"boot"}`
+  after connecting and whenever those change (`boot`: a random id its
+  host draws for each kernel boot, `host/node.mjs`); the hub sends every node
+  `{"t":"peers","peers":[{id,mac,name,role,device,boot,since}]}` on every change.
   The hub pings every 5 s and drops a socket that misses 15 s.
   `GET /api/grid/<grid>` returns the same peers list as JSON. `/join/`
   redirects to `/join`.
@@ -239,7 +263,14 @@ something it states, change the statement in the same piece of work.
   itself). Every node page shows its own console and the shared grid view
   (who is here, role, address, device), fed by the peers list (hub) or a
   presence channel (`BroadcastChannel`); a node's address is learnt from
-  its own frames (`host/ipwatch.mjs`) and published as `device.ip`.
+  its own frames (`host/ipwatch.mjs`) and published as `device.ip`. A
+  presence port whose own timer ran more than its expiry late (its
+  worker was frozen) forgets nobody for that: it is `connecting`, hears
+  the others again for one announce interval, then drops only those it
+  did not hear. The console shows the host's lines and notes in the
+  order they happened; a reboot the host makes is explained by its
+  console line, a kernel's own reboot by the note `the kernel rebooted;
+  booting again`.
 
 ## Host interface
 

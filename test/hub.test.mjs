@@ -89,7 +89,7 @@ test('handshake, hello, peers and /api/grid with Node\'s WebSocket client', asyn
 		await until(() => msgs.length === 2);
 		const me = msgs[1].peers[0];
 		assert.deepEqual({ ...me, id: undefined, since: undefined },
-			{ id: undefined, since: undefined, mac: '02:00:00:00:00:07', name: 'phone', role: 'term', device: { ua: 'x', screen: [390, 844] } });
+			{ id: undefined, since: undefined, mac: '02:00:00:00:00:07', name: 'phone', role: 'term', device: { ua: 'x', screen: [390, 844] }, boot: '' });
 		assert.match(me.id, /^[0-9a-f]{12}$/);
 		/* an unchanged hello does not republish */
 		ws.send(JSON.stringify({ t: 'hello', mac: '02:00:00:00:00:07', name: 'phone' }));
