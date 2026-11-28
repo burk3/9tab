@@ -370,7 +370,15 @@ under `dev` plus its `devX.c`. Its `bootdir` section lists the files of
 name; `dir/*`), linked into the kernel image. kwemu is `build/kwemu.o`
 (`build/kwemu-jit.o` in `9back-jit.wasm`, linked `--export-table`), built
 by `tools/build-emu.mjs`, which build.mjs runs. Extra compiler flags:
-`CFLAGS` in the environment. Toolchain: zig 0.17.1 (clang 22).
+`CFLAGS` in the environment (words split at whitespace). `SJLJFIX` in
+the environment picks the treatment of functions that call setjmp
+("Dialect", locals across `waserror()`): `escape` (the default), `all`
+(every local and parameter of such a function escaped), `optnone` (each
+such function compiled unoptimised) or `none` (untreated, unsafe;
+`NOSJLJFIX=1` is the same), for bisecting a suspected miscompile.
+`node tools/bench.mjs` compares kernel builds (system calls, TCP between
+two kernels, a grid joiner's TLS root); it is not part of `node --test`.
+Toolchain: zig 0.17.1 (clang 22).
 
 The boot is 9front's. `#/boot` holds what the arm64 qemu kernel's
 `bootdir` holds: `boot` (`sys/src/9/wasm/boot`, 9front's boot.c built in
@@ -441,22 +449,12 @@ Plan 9 C changes made in the forked sources so that clang builds them
 - **Labels.** `waserror()` is `setjmp` on `Proc.errlab[i].jb` (macros in
   `fns.h`, so the label is in the caller's frame); `Label` has no sp/pc.
   `setlabel`/`gotolabel` exist only for that.
-- **Locals across waserror.** A local assigned after `waserror()` and
-  read by its handler must be `volatile` (`Chan *volatile c;` in
-  `namec`): clang -O2 forwards the value the variable had at the
-  `setjmp` into the handler, even when its address was taken (Plan 9
-  relied on `saveregisters()`, a no-op here). Symptom: the handler
-  closes a stale Chan, `panic: cclose 0x0`.
 - **sizeof in print.** `sizeof`/`nelem` are 64 bits: cast to `int` for
   `%d` (`-Wno-format` hides the mismatch).
 - **abort** (`libc/9sys/abort.c`) traps (`__builtin_trap`): a nil load
   does not fault.
 - **Image symbols.** `etext`/`edata`/`end` do not exist; use wasm-ld's
   `__data_end` and `__heap_base`. `getcallerpc` returns 0.
-- **Locals across `waserror()`.** A local assigned after `waserror()` and
-  read in its handler is declared `volatile` (clang may hand the handler
-  the value from the time of the setjmp; Plan 9 relied on
-  `saveregisters()`): `namec`'s `c`, `cnew`, `path`.
 - **No preemption.** Code that waits for a clock interrupt to stop a
   loop must not spin (random.c takes its seed from `hwrandbuf`); a
   contended `lock`/`ilock` can never be released, so it panics.
@@ -470,15 +468,30 @@ Plan 9 C changes made in the forked sources so that clang builds them
   once per pass, so `clockpoll` sets `m->ticks` from `fastticks`; code
   that measures from tick 0 sees a kernel that is milliseconds old, not
   seconds (`ip/ethermedium.c` sends the first ARP request at once).
-- **Locals across waserror().** Plan 9 compilers keep locals in memory, and
-  9front code sets locals after `waserror()` and reads them in the
-  handler or after `poperror()`; under clang -O2 the handler sees their
-  values from the time of the setjmp. `tools/build.mjs` therefore compiles
-  every kernel function whose body contains `waserror(` unoptimised
-  (`#pragma clang optimize off` around it, in a copy under
-  `build/gen/sjlj` with `#line`), and fails if a `waserror(` is outside a
-  function body it can see. Never hide `waserror`/`setjmp` in a new macro
-  or in a body that does not have `{` and `}` in column 0.
+- **Locals across `waserror()`.** Plan 9 compilers keep locals in
+  memory, and 9front code assigns locals and parameters after
+  `waserror()` and reads them in the handler or after it; at clang -O2
+  such a local is an SSA value, and the handler, which LLVM sees reached
+  only from setjmp's return, reads the value from the time of the setjmp
+  (`panic: cclose 0x0` out of `namec`). `tools/build.mjs` compiles every
+  kernel C file through clang's unoptimised IR and `tools/sjlj.mjs`: in
+  each function that calls a `returns_twice` function, every local or
+  parameter (alloca, byval/sret argument) whose address is used for more
+  than a plain load or store, or which is stored after a setjmp call with
+  a call reachable after the store and is loaded somewhere a longjmp can
+  reach (from setjmp's non-zero branch on), has its address passed to an empty
+  `asm` with a memory clobber at the function's entry and loses its
+  lifetime markers: it stays in memory, in a slot of its own, and every
+  store a longjmp could observe is kept; the rest of the function stays
+  optimised. A function the analysis does not model (indirect branches,
+  `invoke`, dynamic allocas, inalloca) is compiled unoptimised instead
+  (`optnone`); `node tools/build.mjs -v` prints the counts, and
+  `test/sjlj.test.mjs` and the self-test's `stale` line check the
+  result. Kernel code needs no `volatile` for this (those in `namec`
+  and `devtls.c` are redundant). What remains: every `waserror(` is
+  inside a function body that starts with `{` and ends with `}` in
+  column 0 (the build fails otherwise), and `waserror`/`setjmp` are
+  never hidden in a new macro.
 - **User memory.** No kernel code dereferences a user address (decision 8;
   KZERO is 0, so nothing could tell one from a kernel address): system
   calls take their arguments with `uarg(list, T)` (8-byte slots copied

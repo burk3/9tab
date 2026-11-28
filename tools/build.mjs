@@ -5,7 +5,9 @@
 //
 //	node tools/build.mjs [-v] [-j N] [clean]
 //
-// CFLAGS in the environment adds compiler flags.
+// CFLAGS in the environment adds compiler flags.  SJLJFIX (escape, all,
+// optnone, none; NOSJLJFIX=1 is none) picks the treatment of functions
+// that call setjmp (tools/sjlj.mjs).
 //
 // Objects are rebuilt when the source, a header it included (from the
 // compiler's dependency file) or the command line changed.
@@ -20,6 +22,8 @@ import { buildPaq } from "./mkpaqfs.mjs";
 import { loadRootSource, OVERLAY } from "./rootsrc.mjs";
 import { seedPath } from "./mkseedroot.mjs";
 import crypto from "node:crypto";
+import { MEMSIZE, BOOTSTACK, cflags, findZig, irSteps } from "./cflags.mjs";
+import { sjljMode, sjljTransform, checkWaserror } from "./sjlj.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BUILD = path.join(ROOT, "build");
@@ -28,10 +32,6 @@ const GEN = path.join(BUILD, "gen");
 const OUT = path.join(BUILD, "9back.wasm");
 const OUTJIT = path.join(BUILD, "9back-jit.wasm");
 
-/** Linear memory size in bytes: fixed, declared by the module. */
-export const MEMSIZE = 256 * 1024 * 1024;
-/** Boot (scheduler) stack size; wasm-ld puts it after the data, which starts at 64 KiB. */
-const BOOTSTACK = 64 * 1024;
 /** The kernel configuration (9front conf syntax). */
 const CONF = "9back";
 const ARCH = "sys/src/9/wasm";
@@ -43,49 +43,12 @@ const verbose = args.includes("-v");
 let jobs = os.availableParallelism ? os.availableParallelism() : os.cpus().length;
 if (args.includes("-j")) jobs = Number(args[args.indexOf("-j") + 1]) || jobs;
 
-function findzig() {
-	if (process.env.ZIG) return process.env.ZIG;
-	for (const z of ["vendor/zig/zig", "vendor/zig/zig.exe"]) {
-		const p = path.join(ROOT, z);
-		if (fs.existsSync(p)) return p;
-	}
-	return "zig";
-}
-const ZIG = findzig();
-
-const TARGET = ["-target", "wasm64-freestanding"];
-const FEATURES = [
-	"-mexception-handling", "-mllvm", "-wasm-enable-sjlj",
-	"-mbulk-memory", "-msign-ext", "-mnontrapping-fptoint", "-mmutable-globals",
-];
-const CFLAGS = [
-	...TARGET, ...FEATURES,
-	"-std=gnu17", "-O2", "-ffreestanding", "-fno-builtin", "-fms-extensions",
-	"-fno-strict-aliasing", "-fwrapv", "-fno-delete-null-pointer-checks",
-	"-fno-stack-protector", "-fno-common",
-	`-DMEMSIZE=${MEMSIZE}ULL`, `-DBOOTSTACK=${BOOTSTACK}`,
-	// Plan 9 C as written
-	"-Wno-unknown-pragmas", "-Wno-microsoft-anon-tag", "-Wno-c23-extensions",
-	"-Wno-incompatible-library-redeclaration", "-Wno-parentheses",
-	"-Wno-pointer-sign", "-Wno-dangling-else", "-Wno-gnu-designator",
-	"-Wno-unused-value", "-Wno-switch", "-Wno-gnu-folding-constant",
-	"-Wno-tautological-compare", "-Wno-string-plus-int", "-Wno-comment",
-	"-Wno-microsoft-enum-forward-reference", "-Wno-unused-command-line-argument",
-	"-Wno-invalid-noreturn", "-Wno-main-return-type", "-Wno-empty-body",
-	"-Wno-shift-op-parentheses", "-Wno-bitwise-op-parentheses", "-Wno-logical-op-parentheses",
-	"-Wno-format", "-Wno-char-subscripts", "-Wno-unused-but-set-variable",
-	"-Wno-microsoft-include",
-	// Wasm traps on any indirect-call signature mismatch (AGENTS.md decision 3)
-	"-Werror=incompatible-function-pointer-types", "-Werror=cast-function-type-strict",
-	"-Werror=incompatible-pointer-types", "-Werror=implicit-function-declaration",
-	"-Werror=int-conversion", "-Werror=return-type", "-Werror=implicit-int",
-	"-Werror=int-to-pointer-cast", "-Werror=pointer-to-int-cast",
-		"-Werror=array-bounds", "-Werror=uninitialized",
-	"-Wno-incompatible-pointer-types-discards-qualifiers",
-];
-
-// Extra compiler flags from the environment (e.g. CFLAGS=-g)
-if (process.env.CFLAGS) CFLAGS.push(...process.env.CFLAGS.split(/s+/).filter(Boolean));
+const ZIG = findZig(ROOT);
+// the flags of every C compile, then the environment's CFLAGS
+const CFLAGS = cflags();
+/** the treatment of functions that call setjmp (tools/sjlj.mjs) */
+const SJLJ = sjljMode();
+const SJLJKEY = `sjlj=${SJLJ} ${crypto.createHash("sha256").update(fs.readFileSync(path.join(ROOT, "tools", "sjlj.mjs"))).digest("hex").slice(0, 16)}`;
 
 const KINC = ["-I", ARCH, "-I", "wasm/include", "-I", "sys/include", "-I", path.relative(ROOT, GEN), "-I", "emu/include"];
 const LINC = ["-I", "wasm/include", "-I", "sys/include"];
@@ -333,7 +296,7 @@ function deps(dfile) {
 
 function stale(job) {
 	const cmd = job.obj + ".cmd";
-	const line = job.argv.join("\0");
+	const line = job.key ?? job.argv.join("\0");
 	let old = "";
 	try { old = fs.readFileSync(cmd, "utf8"); } catch {}
 	if (old !== line) return true;
@@ -365,77 +328,53 @@ function objname(src, group) {
 }
 
 /**
- * waserror() is setjmp (decision 4).  Plan 9 C keeps every local in
- * memory, and 9front code assigns locals after waserror() and reads them
- * in the handler or after poperror(); clang -O2 gives the handler the
- * value from the time of the setjmp.  So every kernel function whose
- * body contains "waserror(" is compiled unoptimised (locals in memory):
- * the file is copied to build/gen/sjlj/ with #pragma clang optimize
- * off/on around those functions and #line directives, and compiled
- * from there.  A waserror( outside a function body fails the build.
- * Functions exempt by name (hot, made safe by hand with volatile): SJLJOK.
+ * waserror() is setjmp (decision 4).  A kernel C file is compiled in two
+ * steps, its unoptimised IR and then the IR, with tools/sjlj.mjs in
+ * between (SJLJFIX, NOSJLJFIX); it keeps every local or parameter that a
+ * handler could otherwise see stale in memory, or compiles the function
+ * unoptimised.  Its per-function report is OBJ.sjlj.json.  The source
+ * rule that waserror( is only inside function bodies is checked first.
  */
-const SJLJOK = new Set([]);
-const SJLJDIR = path.join(GEN, "sjlj");
-let sjljstats = { files: 0, funcs: 0 };
-
-/** occurrences of waserror( in C text, not counting comments */
-function countw(t) {
-	return (t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "").match(/\bwaserror\(/g) || []).length;
-}
-
-/** @returns {string} the source to compile */
-function sjljfix(src) {
-	const text = fs.readFileSync(path.join(ROOT, src), "utf8");
-	const total = countw(text);
-	if (total === 0 || process.env.NOSJLJFIX) return src;
-	const lines = text.split("\n");
-	const orig = src.replace(/\\/g, "/");
-	const out = [];
-	let i = 0, found = 0, funcs = 0;
-	const line = (n) => `#line ${n + 1} "${orig}"`;
-	while (i < lines.length) {
-		if (lines[i] !== "{") { out.push(lines[i]); i++; continue; }
-		// a body from "{" to "}" in column 0
-		let j = i + 1;
-		while (j < lines.length && lines[j] !== "}") j++;
-		if (j >= lines.length) throw new Error(`${src}:${i + 1}: unterminated function body`);
-		const body = lines.slice(i, j + 1);
-		const n = countw(body.join("\n"));
-		// the header: back to the blank line (or comment end) before it
-		let h = out.length;
-		while (h > 0 && out[h - 1].trim() !== "" && !out[h - 1].startsWith("#") && !out[h - 1].endsWith("*/") && !out[h - 1].endsWith(";") && out[h - 1] !== "}") h--;
-		const name = (out.slice(h).join(" ").match(/(\w+)\s*\(/) || [])[1];
-		if (n > 0 && !SJLJOK.has(name)) {
-			out.splice(h, 0, "#pragma clang optimize off", line(i - (out.length - h)));
-			out.push(...body, "#pragma clang optimize on", line(j + 1));
-			funcs++;
-		} else
-			out.push(...body);
-		found += n;
-		i = j + 1;
-	}
-	if (found !== total) throw new Error(`${src}: ${total - found} waserror( outside a function body (the SjLj transform cannot cover it)`);
-	const dst = path.join(SJLJDIR, orig.replace(/^sys\/src\//, "").replace(/\//g, "_"));
-	writeIfChanged(dst, line(0) + "\n" + out.join("\n"));
-	sjljstats.files++;
-	sjljstats.funcs += funcs;
-	return path.relative(ROOT, dst).replace(/\\/g, "/");
-}
-
 function cjob(src, group, inc, extra = []) {
-	if (group === "kernel" && src.endsWith(".c")) {
-		const real = sjljfix(src);
-		if (real !== src) {
-			const obj = objname(src, group);
-			// quoted includes resolve against the original directory
-			const argv = ["cc", ...CFLAGS, "-I", path.dirname(src).replace(/\\/g, "/"), ...inc, ...extra, "-MD", "-MF", obj + ".d", "-c", real, "-o", obj];
-			return { src, obj, argv };
+	const obj = objname(src, group);
+	const dep = ["-MD", "-MF", obj + ".d"];
+	if (group === "kernel" && src.endsWith(".c") && SJLJ !== "none") {
+		checkWaserror(fs.readFileSync(path.join(ROOT, src), "utf8"), src);
+		const ll = obj.replace(/\.o$/, ".ll");
+		const { front, back } = irSteps([...CFLAGS, ...inc, ...extra], src, ll, obj, dep);
+		const steps = async () => {
+			let r = await run(front);
+			if (r.code !== 0) return r;
+			const { ir, funcs } = sjljTransform(fs.readFileSync(ll, "utf8"), SJLJ);
+			fs.writeFileSync(ll, ir);
+			const r2 = await run(back);
+			if (r2.code === 0) fs.writeFileSync(obj + ".sjlj.json", JSON.stringify(funcs));
+			return { code: r2.code, out: r.out + r2.out };
+		};
+		return { src, obj, argv: front, key: [...front, SJLJKEY].join("\0"), steps };
+	}
+	const argv = ["cc", ...CFLAGS, ...inc, ...extra, ...dep, "-c", src, "-o", obj];
+	return { src, obj, argv };
+}
+
+/** The tools/sjlj.mjs reports of the kernel objects, summed. */
+function sjljsummary(kjobs) {
+	if (SJLJ === "none") return "build: SJLJFIX=none: setjmp functions untreated (unsafe)";
+	const s = { files: 0, escape: 0, plain: 0, objects: 0, escaped: 0, byaddr: 0, optnone: new Map() };
+	for (const j of kjobs) {
+		let funcs;
+		try { funcs = JSON.parse(fs.readFileSync(j.obj + ".sjlj.json", "utf8")); } catch { continue; }
+		if (funcs.length) s.files++;
+		for (const f of funcs) {
+			if (f.how === "optnone") { s.optnone.set(f.why, (s.optnone.get(f.why) || 0) + 1); continue; }
+			if (f.escaped.length) s.escape++; else s.plain++;
+			s.objects += f.objects;
+			s.escaped += f.escaped.length;
+			s.byaddr += f.byaddr ?? 0;
 		}
 	}
-	const obj = objname(src, group);
-	const argv = ["cc", ...CFLAGS, ...inc, ...extra, "-MD", "-MF", obj + ".d", "-c", src, "-o", obj];
-	return { src, obj, argv };
+	const off = [...s.optnone].map(([why, n]) => `${n} ${why}`).join(", ");
+	return `build: SJLJFIX=${SJLJ}: setjmp functions in ${s.files} files: ${s.escape} optimised with ${s.escaped} of ${s.objects} locals escaped (${s.byaddr} for an address use), ${s.plain} optimised with none escaped, ${[...s.optnone.values()].reduce((a, b) => a + b, 0)} unoptimised${off ? ` (${off})` : ""}`;
 }
 
 async function compile(list) {
@@ -447,14 +386,14 @@ async function compile(list) {
 			const j = queue.shift();
 			fs.mkdirSync(path.dirname(j.obj), { recursive: true });
 			if (verbose) console.log(ZIG, j.argv.join(" "));
-			const r = await run(j.argv);
+			const r = j.steps ? await j.steps() : await run(j.argv);
 			done++;
 			if (r.out) process.stdout.write(`--- ${j.src}\n${r.out}`);
 			if (r.code !== 0) {
 				failed++;
 				try { fs.unlinkSync(j.obj); } catch {}
 			} else {
-				fs.writeFileSync(j.obj + ".cmd", j.argv.join("\0"));
+				fs.writeFileSync(j.obj + ".cmd", j.key ?? j.argv.join("\0"));
 			}
 		}
 	}
@@ -535,7 +474,7 @@ async function main() {
 	const l1 = await link(OUT, [...objs, path.join(BUILD, "kwemu.o"), ...libs], [], r.n > 0);
 	// the same kernel with kwemu's JIT tier (boot({ jit: true }), host/jit.mjs)
 	const l2 = await link(OUTJIT, [...objs, path.join(BUILD, "kwemu-jit.o"), ...libs], ["--export-table"], r.n > 0);
-	if (verbose) console.log(`build: waserror functions compiled unoptimised: ${sjljstats.funcs} in ${sjljstats.files} files`);
+	if (verbose) console.log(sjljsummary(kjobs));
 	console.log(`build: ${r.n} of ${all.length} objects compiled, ${l1 || l2 ? "linked" : "up to date"}: ${path.relative(ROOT, OUT)} ${fs.statSync(OUT).size} bytes, ${path.relative(ROOT, OUTJIT)} ${fs.statSync(OUTJIT).size} bytes, ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 }
 

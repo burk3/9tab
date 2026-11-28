@@ -32,8 +32,8 @@ export class Node {
 	/**
 	 * @param {{ jit?: boolean, service?: 'cpu'|'terminal', nvram?: boolean, key?: string,
 	 *   conf?: string[], tree?: (tree: import('../../host/rootfs.mjs').Tree) => void,
-	 *   image?: boolean, root?: { tree: any, fs: any }, ether?: any, confText?: string, bootms?: number }} [o]
-	 *   image false: no root of its own (a joining node; confText says how it boots)
+	 *   image?: boolean, root?: { tree: any, fs: any }, ether?: any, confText?: string, bootms?: number, wasm?: string }} [o]
+	 *   image false: no root of its own (a joining node; confText says how it boots); wasm: the kernel file
 	 */
 	constructor(o = {}) {
 		this.o = o;
@@ -78,7 +78,7 @@ export class Node {
 		};
 		this.t0 = performance.now();
 		this.k = await boot({
-			wasm: fs.readFileSync(o.jit ? WASMJIT : WASM),
+			wasm: fs.readFileSync(o.wasm ?? (o.jit ? WASMJIT : WASM)),
 			conf: this.conf,
 			jit: !!o.jit,
 			fs: inner ? counting : undefined,
