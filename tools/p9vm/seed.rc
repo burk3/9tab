@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: MIT
+# Write the 9front arm64 userland seed as a tar onto $p9out.
+#
+# The tree comes from a fresh mount of /srv/boot (the on-disk hjfs root),
+# so none of the running namespace's binds leak in. A staging directory
+# mirrors the parts we want: directories whose contents are partly
+# excluded are recreated with the original owner, group, mode and mtime;
+# everything else is bound in from the disk, so tar sees the original
+# files. hjfs "allow" lifts permission checks so every file is readable
+# and staged directories can be given their real owners.
+#
+# Contents: /arm64 minus kernels, /sys minus src and doc, every
+# arch-neutral top-level tree (acme adm cfg cron lib mail rc tmp usr), and
+# the mount points the kernel's #/ provides at run time (bin boot dev env
+# fd mnt n net net.alt proc root shr srv), which are not on the disk.
+# /usr/glenda/tmp is emptied (it is /tmp of the running system, where this
+# script works) and the webfs cookie files every boot creates in
+# /usr/glenda/lib are dropped. Other architectures' trees and /dist are
+# left out.
+
+r=/n/seedroot
+stage=/tmp/seedstage
+echo allow >>/srv/hjfs.cmd
+mount -c /srv/boot $r || exit 'mount failed'
+rm -rf $stage
+mkdir -p $stage || exit 'mkdir failed'
+
+# meta src dst: give dst src's mode, owner, group and mtime.
+fn meta {
+	chmod `{ls -ld $1 | awk '{m=substr($1,2); s=0; for(i=2;i<=10;i++){s*=2; if(substr(m,i,1)!="-") s++} printf "%o\n", s}'} $2
+	chgrp -u `{ls -ld $1 | awk '{print $4}'} $2
+	chgrp `{ls -ld $1 | awk '{print $5}'} $2
+	touch -t `{mtime $1 | awk '{print $1}'} $2
+}
+# Staged directories, parents first; metadata is applied last, children
+# first, so creating entries does not disturb the copied mtimes.
+dirs=(arm64 sys usr usr/glenda usr/glenda/lib usr/glenda/tmp)
+for(d in $dirs)
+	mkdir $stage/$d || exit 'mkdir failed'
+
+# take name...: bind the disk's file or directory into the stage
+fn take {
+	for(x){
+		if(test -d $r/$x)
+			mkdir $stage/$x
+		if not
+			touch $stage/$x
+		bind $r/$x $stage/$x || exit 'bind '^$x^' failed'
+	}
+}
+cd $r || exit 'cd failed'
+take `{ls arm64 | grep -v '^arm64/s?9[^/]*$'}
+take `{ls sys | grep -v '^sys/(src|doc)$'}
+take `{ls usr | grep -v '^usr/glenda$'}
+take `{ls usr/glenda | grep -v '^usr/glenda/(lib|tmp)$'}
+take `{ls usr/glenda/lib | grep -v '^usr/glenda/lib/(L.)?webcookies$'}
+take `{ls | grep -v '^(386|68000|68020|amd64|arm|arm64|mips|power|power64|sparc|sparc64|spim|riscv|riscv64|sys|dist|usr)$'}
+
+mp=(bin boot dev env fd mnt n net net.alt proc root shr srv)
+for(d in $mp){
+	mkdir $stage/$d || exit 'mkdir failed'
+	chmod 555 $stage/$d
+	chgrp -u sys $stage/$d
+	chgrp sys $stage/$d
+	touch -t `{mtime $r/tmp | awk '{print $1}'} $stage/$d
+}
+for(d in usr/glenda/tmp usr/glenda/lib usr/glenda usr sys arm64)
+	meta $r/$d $stage/$d
+
+cd $stage
+ls -l
+ls -l usr/glenda usr/glenda/lib
+tar c * >$p9out
+st=$status
+echo disallow >>/srv/hjfs.cmd
+exit $st

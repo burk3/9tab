@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+# Probe the guest: identity, file systems, devices, network config.
+echo user `{cat /dev/user} sysname `{cat /dev/sysname} cputype $cputype
+cat /dev/sysstat | wc -l
+ls /srv
+ls -l /dev/sdF*
+cat /dev/sdF0/ctl
+echo sync >>/srv/hjfs.cmd; ls -l /srv/hjfs.cmd
+ls -l /net
+cat /net/ipifc/*/status >[2=1]
+cat /lib/ndb/local
+ls /cfg
+du -s /arm64 /arm64/bin /sys/src /sys/man /sys/doc /sys/lib /lib /rc /acme /386 /amd64 /mips /arm /power /power64 /sparc /68000 /68020 /sparc64 /spim /riscv /riscv64 /usr >[2]/dev/null
+ls /
+ls /arm64
+echo hello >$p9outdir/hello.txt
+cp /arm64/bin/echo $p9outdir/
+cat /env/service /env/terminal >[2]/dev/null; echo
+cat /dev/osversion; echo
+ls -l /adm/users; cat /adm/users
+ls -ld /n /mnt /tmp /srv /env /dev /proc /net /bin /boot /root /fd /shr /usr/glenda /mail /cron /cfg /acme /lib /rc /sys/lib /sys/include /sys/man /sys/doc >[2=1]
+ls -l /arm64 | sed 20q
+cat /lib/namespace | sed 10q
+ls /net

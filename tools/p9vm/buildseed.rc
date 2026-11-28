@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: MIT
+# Build initcode, boot and bootfs.paq for the arm64 qemu kernel config from
+# our source (the input tar carries sys/src/9/{port,arm64,boot,ip} from
+# reference/9front, plus hello.c), with the kernel mkfile's own rules.
+# Results go to $p9outdir; build.log there records every command mk ran.
+objtype=arm64
+cd sys/src/9/arm64 || exit 'no source'
+log=$p9outdir/build.log
+@{
+	echo '# cwd:' `{pwd}
+	echo '% mk CONF=qemu initcode.i'
+	mk 'CONF=qemu' initcode.i || exit 'mk initcode.i failed'
+	echo '% mk CONF=qemu boot'
+	mk 'CONF=qemu' boot || exit 'mk boot failed'
+	echo '% mk CONF=qemu qemu.bootfs.paq'
+	mk 'CONF=qemu' qemu.bootfs.paq || exit 'mk bootfs.paq failed'
+	cd ../../../../hello
+	echo '# cwd:' `{pwd}
+	echo '% 7c hello.c'
+	7c hello.c || exit '7c failed'
+	echo '% 7l -o hello hello.7'
+	7l -o hello hello.7 || exit '7l failed'
+	echo '% ./hello'
+	./hello
+	echo 'status:' $status
+} >$log >[2=1]
+st=$status
+cat $log
+if(! ~ $"st '') exit $st
+cd $p9vm/in/sys/src/9/arm64
+cp initcode.i initcode.out boot qemu.bootfs.paq $p9outdir/ || exit 'cp failed'
+cp ../../../../hello/hello $p9outdir/ || exit 'cp failed'
+{
+	echo '% size initcode.out boot ../../../../hello/hello'
+	size initcode.out boot ../../../../hello/hello
+	echo '% file initcode.out boot hello'
+	file initcode.out boot ../../../../hello/hello
+	echo '% nm -n ../../../../hello/hello | sed 5q'
+	nm -n ../../../../hello/hello | sed 5q
+	echo '% paqfs listing of qemu.bootfs.paq'
+	mkdir -p /n/paqtest
+	paqfs -m /n/paqtest qemu.bootfs.paq && du -a /n/paqtest
+} >$p9outdir/facts.log >[2=1]
+cat $p9outdir/facts.log
+exit ''
