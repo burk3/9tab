@@ -2,9 +2,10 @@
 /**
  * What a node's screen needs on the host side, with no DOM: the PS/2
  * set 1 scancodes a physical key sends (the keyboard kbdfs reads from
- * #b/scancode, as on a 9front PC), the browser cursor image of a Plan 9
- * cursor, and the screen size for a canvas. Used by host/kernel.mjs
- * (boot({ screen })), web/ and the tests.
+ * #b/scancode, as on a 9front PC), what a browser key event becomes
+ * (KeyMapper), the browser cursor image of a Plan 9 cursor, and the
+ * screen size for a canvas. Used by host/kernel.mjs (boot({ screen })),
+ * web/ and the tests.
  *
  * @module screen
  */
@@ -143,6 +144,171 @@ export function fitScreen(cssWidth, cssHeight, dpr = 1, max = 4096) {
 	const width = Math.max(64, Math.min(max, Math.floor((cssWidth * dpr) / scale)));
 	const height = Math.max(64, Math.min(max, Math.floor((cssHeight * dpr) / scale)));
 	return { width, height, scale, cssWidth: (width * scale) / dpr, cssHeight: (height * scale) / dpr };
+}
+
+/** KeyboardEvent.key of a key that types no character -> its code, for events without one. */
+const NAMEDKEYS = {
+	Enter: 'Enter', Tab: 'Tab', Backspace: 'Backspace', Escape: 'Escape', Esc: 'Escape', Delete: 'Delete', Del: 'Delete',
+	Insert: 'Insert', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown',
+	ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight',
+	Up: 'ArrowUp', Down: 'ArrowDown', Left: 'ArrowLeft', Right: 'ArrowRight',
+	Shift: 'ShiftLeft', Control: 'ControlLeft', Alt: 'AltLeft', AltGraph: 'AltRight', Meta: 'MetaLeft', OS: 'MetaLeft',
+	CapsLock: 'CapsLock', NumLock: 'NumLock', ScrollLock: 'ScrollLock', ContextMenu: 'ContextMenu', PrintScreen: 'PrintScreen',
+	F1: 'F1', F2: 'F2', F3: 'F3', F4: 'F4', F5: 'F5', F6: 'F6', F7: 'F7', F8: 'F8', F9: 'F9', F10: 'F10', F11: 'F11', F12: 'F12',
+};
+
+/** The modifiers kept in step with an event's shiftKey, ctrlKey and altKey (AltRight is AltGr to kbdfs). */
+const MODIFIERS = [
+	{ flag: 'shiftKey', codes: ['ShiftLeft', 'ShiftRight'] },
+	{ flag: 'ctrlKey', codes: ['ControlLeft', 'ControlRight'] },
+	{ flag: 'altKey', codes: ['AltLeft'] },
+];
+
+/**
+ * What a key event says, as KeyMapper needs it (a KeyboardEvent has all
+ * of it; altGraph is getModifierState('AltGraph')).
+ * @typedef {object} KeyEventLike
+ * @property {string} key
+ * @property {string} [code]
+ * @property {number} [keyCode]
+ * @property {boolean} [shiftKey]
+ * @property {boolean} [ctrlKey]
+ * @property {boolean} [altKey]
+ * @property {boolean} [metaKey]
+ * @property {boolean} [altGraph]
+ * @property {boolean} [isComposing]
+ */
+
+/**
+ * @typedef {{ t: 'key', code: string, down: boolean } | { t: 'text', text: string }} KeyAction
+ *   a physical key for #b/scancode, or characters for #b/kbdtext
+ */
+
+/**
+ * Browser key events -> what the kernel takes. A key that types a
+ * character (its `key` is one character, and no Ctrl, Alt or Meta is
+ * held, AltGr aside) is that character, as text: the browser's layout,
+ * Shift, Caps Lock and dead keys decide it, and auto-repeat repeats it.
+ * Every other key (Enter, arrows, function keys, the modifiers,
+ * Ctrl-letter) is a scancode, found by `code`, or by `key` or `keyCode`
+ * when an event has no `code`; before it, Shift, Ctrl and Alt are put in
+ * step with the event (a missing make or break is made up), so the
+ * kernel's modifiers are the browser's. `raw`: every key a scancode by
+ * its `code` alone, characters included (US layout in kbdfs; programs
+ * that read key presses from /dev/kbd see every key).
+ */
+export class KeyMapper {
+	/** @param {{ raw?: boolean }} [o] */
+	constructor(o = {}) {
+		this.raw = !!o.raw;
+		/** @type {Set<string>} scancode keys the kernel has down */
+		this.held = new Set();
+		/** @type {Set<string>} keys down that went as characters (their release sends nothing) */
+		this.chars = new Set();
+	}
+
+	/**
+	 * A key went down.
+	 * @param {KeyEventLike} e
+	 * @returns {{ actions: KeyAction[], handled: boolean }}  handled: the page should preventDefault
+	 */
+	down(e) {
+		if (this.raw) {
+			if (!e.code || !SCANCODES[e.code]) return { actions: [], handled: false };
+			this.held.add(e.code);
+			return { actions: [{ t: 'key', code: e.code, down: true }], handled: true };
+		}
+		if (e.isComposing || e.key === 'Process' || e.key === 'Dead') return { actions: [], handled: false };
+		if (isCharacter(e)) {
+			this.chars.add(e.code || e.key);
+			return { actions: [{ t: 'text', text: e.key }], handled: true };
+		}
+		const code = keyCode(e);
+		if (!code) return { actions: [], handled: false };
+		const actions = this.sync(e, code);
+		this.held.add(code);
+		actions.push({ t: 'key', code, down: true });
+		return { actions, handled: true };
+	}
+
+	/**
+	 * A key went up.
+	 * @param {KeyEventLike} e
+	 * @returns {{ actions: KeyAction[], handled: boolean }}
+	 */
+	up(e) {
+		if (this.raw) {
+			if (!e.code || !this.held.delete(e.code)) return { actions: [], handled: false };
+			return { actions: [{ t: 'key', code: e.code, down: false }], handled: true };
+		}
+		if (this.chars.delete(e.code || e.key)) return { actions: [], handled: true };
+		const code = keyCode(e);
+		if (!code) return { actions: [], handled: false };
+		/** @type {KeyAction[]} */
+		const actions = [];
+		const group = MODIFIERS.find((g) => g.codes.includes(code));
+		/* a modifier going up releases its side, or whichever side the kernel has down */
+		for (const c of group && !this.held.has(code) ? group.codes : [code])
+			if (this.held.delete(c)) actions.push({ t: 'key', code: c, down: false });
+		actions.push(...this.sync(e, code));
+		return { actions, handled: actions.length > 0 };
+	}
+
+	/** Release every key the kernel has down (the page lost the focus or was hidden). @returns {KeyAction[]} */
+	release() {
+		const actions = [...this.held].map((code) => /** @type {KeyAction} */ ({ t: 'key', code, down: false }));
+		this.held.clear();
+		this.chars.clear();
+		return actions;
+	}
+
+	/**
+	 * Makes and breaks that bring the kernel's Shift, Ctrl and Alt in line
+	 * with the event, but for the group of `code` itself.
+	 * @param {KeyEventLike} e @param {string} code @returns {KeyAction[]}
+	 */
+	sync(e, code) {
+		/** @type {KeyAction[]} */
+		const actions = [];
+		for (const g of MODIFIERS) {
+			if (g.codes.includes(code)) continue;
+			const want = !!e[g.flag] && !(g.flag !== 'shiftKey' && e.altGraph);
+			const down = g.codes.filter((c) => this.held.has(c));
+			if (want && down.length === 0) {
+				this.held.add(g.codes[0]);
+				actions.push({ t: 'key', code: g.codes[0], down: true });
+			} else if (!want)
+				for (const c of down) {
+					this.held.delete(c);
+					actions.push({ t: 'key', code: c, down: false });
+				}
+		}
+		return actions;
+	}
+}
+
+/** Does the event type a character (its key is one, and only Shift or AltGr is held)? @param {KeyEventLike} e */
+function isCharacter(e) {
+	if ([...e.key].length !== 1) return false;
+	if (e.metaKey) return false;
+	if (e.altGraph) return true;
+	/* Windows reports AltGr as Ctrl and Alt: then a character that is not a plain letter */
+	if (e.ctrlKey && e.altKey) return !/^[a-z0-9]$/i.test(e.key);
+	return !e.ctrlKey && !e.altKey;
+}
+
+/** The scancode key of an event: its code, else from its key or keyCode. @param {KeyEventLike} e */
+function keyCode(e) {
+	if (e.code && SCANCODES[e.code]) return e.code;
+	if (NAMEDKEYS[e.key]) return NAMEDKEYS[e.key];
+	if ([...e.key].length === 1) {
+		const k = USKEYS.get(e.key.toLowerCase()) ?? USKEYS.get(e.key);
+		if (k) return k[0];
+	}
+	const n = e.keyCode ?? 0;
+	if (n >= 65 && n <= 90) return 'Key' + String.fromCharCode(n);
+	if (n >= 48 && n <= 57) return 'Digit' + String.fromCharCode(n);
+	return null;
 }
 
 /** Plan 9 mouse buttons: 1, 2, 4 for buttons 1-3; 8 and 16 scroll up and down. */

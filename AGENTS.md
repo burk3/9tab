@@ -123,7 +123,19 @@ something it states, change the statement in the same piece of work.
   `host/gridconf.mjs`); the first node and `cpu` nodes never have one,
   nor does a node under the Node CLI. The page shows the screen, with the
   kernel's uart text as a log behind a toggle; a tap is button 1, a long
-  press button 3, and a button brings up a phone's keyboard.
+  press button 3, and a button brings up a phone's keyboard. Keys
+  (`KeyMapper` in `host/screen.mjs`): a key whose event types a character
+  (`key` is one character; no Ctrl, Alt or Meta, AltGr aside) goes as that
+  character, as text, so the browser's layout, Shift, Caps Lock and dead
+  keys decide it; every other key (Enter, Backspace, Tab, Escape, Delete,
+  arrows, Home/End/PgUp/PgDn, Insert, function keys, the modifiers,
+  Ctrl-letter) goes as a scancode, by `code`, or by `key` or `keyCode`
+  when the event has none, after Shift, Ctrl and Alt are put in step with
+  the event's `shiftKey`/`ctrlKey`/`altKey`; everything held is released
+  when the canvas loses the focus or the page is hidden. The fragment
+  `keys=raw` sends every key as its scancode by `code` instead, characters
+  too (kbdfs's US layout; programs reading `/dev/kbd` see every key's
+  press and release).
 - **Boot keys** (`host/gridconf.mjs` `nodeConf`): every node gets
   `console=0 sysname= service= user=glenda` (a node with a screen: no
   `console=0`, so its kbdfs reads the keyboard, not the uart) and `nvram=#Z/nvram`, an nvram
@@ -219,7 +231,8 @@ something it states, change the statement in the same piece of work.
   again on the same tree, nvram and port.
 - **Joining** is opening the join URL, which the grid page's QR code
   encodes: `<origin>/join#grid=<id>&key=<secret>&role=<cpu|term>`
-  (`&screen=0`: a terminal without a screen).
+  (`&screen=0`: a terminal without a screen; `&keys=raw`: every key a
+  scancode).
   Everything after `#` stays in the browser; the key leaves the node only
   as dp9ik inside 9front's protocols.
 - **The hub server** (`server/hub.mjs`, Node, no dependencies) is
@@ -360,11 +373,18 @@ interrupt takes mouse events into devmouse (`absmousetrack`, absolute)
 and scancodes and text into `#b` (`sys/src/9/wasm/devkbd.c`). `#b/scancode`
 gives PS/2 set 1 scancodes, which stock kbdfs reads as on a PC
 (`host/screen.mjs` maps `KeyboardEvent.code` to them; `#b/leds` takes
-writes and does nothing). `#b/kbdtext` gives text that came as no key (a
-phone's keyboard, a paste) as whole UTF-8 runes; bootrc copies it into
-kbdfs's `kbdin`, which takes a string as typed runes (kbdfs(8)). kbdfs
-drops a rune when rio is 128 messages behind, so the host paces keys and
-text: at most 24 bytes of each every 10 ms. A mouse move replaces a queued
+writes and does nothing). `#b/kbdtext` gives the characters (keys that
+type one, a phone's keyboard, a paste) as kbd(3) messages, `r` and `R`
+(press, release) for each rune; bootrc copies them into kbdfs's `kbdin`
+(kbdfs(8)). Scancodes and text are one stream in the order the host got
+them: one host queue, one ring in `#b`, from which each reader takes only
+a run of its own kind at the head, and only once the reader of the run
+before it has come back for more (its run is then in kbdfs's keychan,
+where both kinds meet; a reader away for 2 s is not waited for). So a
+rune before Return is never overtaken. kbdfs drops a rune when rio is 128
+messages behind, so the host paces input: per 10 ms at most 24 scancode
+bytes or 8 text bytes (a rune costs kbdfs three messages). A kind nobody
+has open is dropped. A mouse move replaces a queued
 move with the same buttons; a button change is never merged away.
 
 | Import | Suspending | Signature | Does |
@@ -374,8 +394,8 @@ move with the same buttons; a button change is never merged away.
 | `host_screen_flush` | no | `(x0: i32, y0: i32, x1: i32, y1: i32)` | The kernel changed the pixels of this rectangle (`max` exclusive). |
 | `host_cursor` | no | `(ptr)` | The cursor is now the Plan 9 `Cursor` at `ptr`, 72 bytes: offset x, y (`i32`, the image's top left relative to the hot spot), then `clr` and `set`, 32 bytes each (16x16 bits, two bytes a row, most significant bit leftmost; set bits black, clr bits white). |
 | `host_mouse_read` | no | `(ptr) -> i32` | Take the oldest queued mouse event: x, y, buttons (three `i32`; buttons 1, 2, 4 for buttons 1-3, 8 and 16 the wheel); 1, or 0 when none is queued. |
-| `host_kbd_read` | no | `(ptr, len) -> i32` | Take up to `len` queued scancode bytes; returns the count, 0 when none (or none until the next pacing step). |
-| `host_kbd_text` | no | `(ptr, len) -> i32` | Take up to `len` bytes of queued text, whole UTF-8 runes only; returns the count, 0 when none. |
+| `host_kbd_read` | no | `(ptr, len) -> i32` | Take up to `len` scancode bytes from the head of the key stream; returns the count, 0 when the head is text, the stream is empty, or until the next pacing step. |
+| `host_kbd_text` | no | `(ptr, len) -> i32` | Take up to `len` bytes of text (UTF-8, whole runes only) from the head of the key stream; returns the count, 0 when the head is scancodes, the stream is empty, or until the next pacing step. |
 
 Switches resolve promises, so a kernel that never idles would run on
 microtasks alone; the host therefore resumes the next stack from a

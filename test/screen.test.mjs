@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { boot } from "../host/kernel.mjs";
 import { loadRootImage, bootConf, machineNvram } from "../host/rootimage.mjs";
-import { typeScancodes, scancodes, cursorImage, fitScreen, SCANCODES } from "../host/screen.mjs";
+import { typeScancodes, scancodes, cursorImage, fitScreen, SCANCODES, KeyMapper } from "../host/screen.mjs";
 import { Node, missing, IMAGE, WASM, WASMJIT } from "./helpers/console.mjs";
 import { createLoopHub } from "../host/ether.mjs";
 import { firstNode } from "../host/grid.mjs";
@@ -162,6 +162,72 @@ class ScreenNode {
 	}
 }
 
+/**
+ * Key events for typing s on a keyboard: German (QWERTZ) codes by
+ * default, US ones with us; `\n` is Return. Shift goes down and up as a
+ * key around shifted characters, as a browser reports it.
+ * @param {string} s @param {{ us?: boolean }} [o]
+ * @returns {Array<['down'|'up', any]>}
+ */
+function keyEvents(s, o = {}) {
+	const de = { y: "KeyZ", z: "KeyY", ">": "IntlBackslash", "/": "Digit7", "-": "Slash", ";": "Comma", ".": "Period" };
+	const us = { ">": "Period", "/": "Slash", "-": "Minus", ";": "Semicolon", ".": "Period" };
+	const shifted = o.us ? new Set(">") : new Set(">/;");
+	const out = [];
+	for (const ch of s) {
+		if (ch === "\n") {
+			out.push(["down", { key: "Enter", code: "Enter" }], ["up", { key: "Enter", code: "Enter" }]);
+			continue;
+		}
+		const code = (o.us ? us : de)[ch] ?? (ch === " " ? "Space" : /[0-9]/.test(ch) ? "Digit" + ch : "Key" + ch.toUpperCase());
+		const shift = shifted.has(ch);
+		if (shift) out.push(["down", { key: "Shift", code: "ShiftLeft", shiftKey: true }]);
+		out.push(["down", { key: ch, code, shiftKey: shift }], ["up", { key: ch, code, shiftKey: shift }]);
+		if (shift) out.push(["up", { key: "Shift", code: "ShiftLeft" }]);
+	}
+	return out;
+}
+
+/** What a KeyMapper makes of a run of events, applied to a kernel. */
+function play(k, mapper, events) {
+	for (const [dir, e] of events) for (const a of mapper[dir](e).actions) a.t === "text" ? k.text(a.text) : k.key(a.code, a.down);
+}
+
+test("KeyMapper: characters as text by the browser's layout, other keys as scancodes in step with the modifiers", () => {
+	const m = new KeyMapper();
+	const key = (code, down) => ({ t: "key", code, down });
+	/* a German keyboard: the key at US Y types z */
+	assert.deepEqual(m.down({ code: "KeyY", key: "z" }), { actions: [{ t: "text", text: "z" }], handled: true });
+	assert.deepEqual(m.up({ code: "KeyY", key: "z" }), { actions: [], handled: true });
+	/* an event with no code (remote desktops, some tools and keyboards) */
+	assert.deepEqual(m.down({ code: "", key: "-", keyCode: 0 }).actions, [{ t: "text", text: "-" }]);
+	assert.deepEqual(m.down({ code: "Digit1", key: "!", shiftKey: true }).actions, [{ t: "text", text: "!" }]);
+	assert.deepEqual(m.down({ code: "KeyQ", key: "@", ctrlKey: true, altKey: true, altGraph: true }).actions, [{ t: "text", text: "@" }]);
+	assert.deepEqual(m.down({ code: "", key: "é" }).actions, [{ t: "text", text: "é" }]);
+	assert.deepEqual(m.down({ code: "Quote", key: "Dead" }), { actions: [], handled: false });
+	/* Shift held with no Shift keydown seen: made up before the arrow, broken before Return */
+	assert.deepEqual(m.down({ code: "ArrowUp", key: "ArrowUp", shiftKey: true }).actions, [key("ShiftLeft", true), key("ArrowUp", true)]);
+	assert.deepEqual(m.up({ code: "ArrowUp", key: "ArrowUp", shiftKey: true }).actions, [key("ArrowUp", false)]);
+	assert.deepEqual(m.down({ code: "Enter", key: "Enter" }).actions, [key("ShiftLeft", false), key("Enter", true)]);
+	assert.deepEqual(m.up({ code: "Enter", key: "Enter" }).actions, [key("Enter", false)]);
+	/* Ctrl-letter without a code: from key, or from keyCode */
+	assert.deepEqual(m.down({ code: "", key: "c", keyCode: 67, ctrlKey: true }).actions, [key("ControlLeft", true), key("KeyC", true)]);
+	assert.deepEqual(m.up({ code: "", key: "c", keyCode: 67, ctrlKey: true }).actions, [key("KeyC", false)]);
+	assert.deepEqual(m.down({ code: "", key: "Unidentified", keyCode: 68, ctrlKey: true }).actions, [key("KeyD", true)]);
+	assert.deepEqual(m.down({ code: "", key: "Unidentified", keyCode: 229 }), { actions: [], handled: false });
+	/* named keys without a code; the modifiers themselves */
+	assert.deepEqual(m.down({ code: "", key: "Backspace", ctrlKey: true }).actions, [key("Backspace", true)]);
+	assert.deepEqual(m.down({ code: "AltLeft", key: "Alt", altKey: true, ctrlKey: true }).actions, [key("AltLeft", true)]);
+	/* focus lost: everything the kernel has down goes up */
+	assert.deepEqual(new Set(m.release().map((a) => a.code)), new Set(["ControlLeft", "KeyD", "Backspace", "AltLeft"]));
+	assert.deepEqual(m.release(), []);
+	/* keys=raw: every key by its code, characters too; no code, nothing */
+	const r = new KeyMapper({ raw: true });
+	assert.deepEqual(r.down({ code: "KeyY", key: "z" }).actions, [key("KeyY", true)]);
+	assert.deepEqual(r.up({ code: "KeyY", key: "z" }).actions, [key("KeyY", false)]);
+	assert.deepEqual(r.down({ code: "", key: "-" }), { actions: [], handled: false });
+});
+
 test("scancodes, cursor images and screen sizes (host/screen.mjs)", () => {
 	assert.deepEqual([...scancodes("KeyA", true)], [0x1e]);
 	assert.deepEqual([...scancodes("KeyA", false)], [0x9e]);
@@ -232,6 +298,42 @@ describe(`a terminal with a screen${JIT ? " (JIT)" : ""}`, { skip: !!skip }, () 
 		const long = Array.from({ length: 120 }, (_, i) => `w${i}é`).join(" ");
 		n.k.text(`echo ${long} >/tmp/paste.txt\n`);
 		assert.equal(await n.file(n.tree, "/usr/glenda/tmp/paste.txt"), long + "\n");
+	});
+
+	test("page keys: a German keyboard types what its keys say", async () => {
+		play(n.k, new KeyMapper(), keyEvents("echo zebra-yak >/tmp/layout.txt\n"));
+		assert.equal(await n.file(n.tree, "/usr/glenda/tmp/layout.txt"), "zebra-yak\n");
+	});
+
+	test("page keys: runes and Return stay in order in a fast burst", async () => {
+		const m = new KeyMapper();
+		let s = "";
+		for (let i = 0; i < 40; i++) s += `echo line ${i} >>/tmp/order.txt\n`;
+		s += "echo done >/tmp/orderdone.txt\n";
+		play(n.k, m, keyEvents(s));	/* all at once: text and scancodes interleaved in one queue */
+		await n.file(n.tree, "/usr/glenda/tmp/orderdone.txt", 60000);
+		const want = Array.from({ length: 40 }, (_, i) => `line ${i}\n`).join("");
+		assert.equal(await n.file(n.tree, "/usr/glenda/tmp/order.txt"), want);
+	});
+
+	test("page keys: a lost focus releases held modifiers", async () => {
+		const m = new KeyMapper();
+		play(n.k, m, [["down", { key: "Control", code: "ControlLeft", ctrlKey: true }], ["down", { key: "Shift", code: "ShiftLeft", shiftKey: true, ctrlKey: true }]]);
+		for (const a of m.release()) n.k.key(a.code, a.down);
+		/* with Ctrl or Shift still down in kbdfs, these raw scancodes would type control characters or capitals */
+		n.k.scancodes(typeScancodes("echo released >/tmp/release.txt\n"));
+		assert.equal(await n.file(n.tree, "/usr/glenda/tmp/release.txt"), "released\n");
+	});
+
+	test("page keys: keys=raw sends every key as its scancode", async () => {
+		const m = new KeyMapper({ raw: true });
+		const ev = keyEvents("echo raw >/tmp/raw.txt\n", { us: true });
+		assert.ok(ev.every(([dir, e]) => m[dir](e).actions.every((a) => a.t === "key")));
+		play(n.k, new KeyMapper({ raw: true }), ev);
+		assert.equal(await n.file(n.tree, "/usr/glenda/tmp/raw.txt"), "raw\n");
+		/* and a German keyboard in raw mode types by US positions: its z key is a y */
+		play(n.k, new KeyMapper({ raw: true }), [...keyEvents("echo ", { us: true }), ...keyEvents("z"), ...keyEvents(" >/tmp/rawz.txt\n", { us: true })]);
+		assert.equal(await n.file(n.tree, "/usr/glenda/tmp/rawz.txt"), "y\n");
 	});
 
 	test("mouse: button 3 opens rio's menu; New sweeps a window", async () => {

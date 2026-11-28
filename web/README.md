@@ -10,7 +10,7 @@ requests outside the page's own origin.
 | `join.html` | What the QR code opens (`/join` on the hub server). Checks the browser, picks a node name and becomes a node at once. |
 | `app.mjs` | Both pages: front door, node view (console, status line, grid panel, join panel), tab behaviour. |
 | `console.mjs` | The console: a dumb UTF-8 line console with bounded scrollback. On a terminal with a screen it is the kernel log, behind the `log` toggle. |
-| `screen.mjs` | A terminal's screen: the canvas (sized to its box at boot, Plan 9 pixels a whole number of device pixels, `fitScreen`), the Plan 9 cursor as its CSS cursor, and input: mouse buttons 1-3 and the wheel (4, 5), keys as `KeyboardEvent.code`, text from a hidden textarea (a phone's keyboard, pastes); touch: tap is button 1, drag is a button 1 drag, long press is button 3. |
+| `screen.mjs` | A terminal's screen: the canvas (sized to its box at boot, Plan 9 pixels a whole number of device pixels, `fitScreen`), the Plan 9 cursor as its CSS cursor, and input: mouse buttons 1-3 and the wheel (4, 5), keys through `KeyMapper` (`host/screen.mjs`: a key that types a character sends that character as text, other keys their scancode after Shift, Ctrl and Alt are put in step; all keys scancodes with `keys=raw`), text from a hidden textarea (a phone's keyboard, pastes); touch: tap is button 1, drag is a button 1 drag, long press is button 3. |
 | `node-worker.mjs` | The Web Worker that owns one node: kernel, ether port, root image, and the first node's saved tree. |
 | `stateidb.mjs` | The grids saved in this browser (IndexedDB `9back`: `grids`, `files`), the first node's state store (`IdbStore`, AGENTS.md "Persistent root"), the first-node lock (Web Locks `9back.first.<grid>`). |
 | `support.mjs` | The browser check, and the page shown instead of a broken node. |
@@ -25,7 +25,7 @@ A node's parameters are in the fragment, never in the path or query, so
 none of them reaches a server (a grid started in this browser is also
 saved in its IndexedDB, below):
 
-`#grid=<id>&key=<secret>&role=<first|cpu|term>&name=<sysname>&conf=<text>[&jit=0][&screen=0]`
+`#grid=<id>&key=<secret>&role=<first|cpu|term>&name=<sysname>&conf=<text>[&jit=0][&screen=0][&keys=raw]`
 
 - `grid`: 128 random bits, base64url (22 characters or more). Not secret,
   but unguessable; it names the hub's switch (`/ether/<grid>`).
@@ -38,6 +38,10 @@ saved in its IndexedDB, below):
   written back into the fragment when absent, so a reload keeps it.
 - `screen=0`: a terminal stays a text console. Without it a `term` node
   gets a screen and runs rio; `first` and `cpu` nodes never have one.
+- `keys=raw`: on a screen, every key goes as its scancode, characters too
+  (kbdfs's US layout, whatever the browser's layout; key presses for
+  programs that read `/dev/kbd`). Without it a key that types a character
+  goes as that character.
 - `jit=0`: run user code interpreted.
 - `conf`: extra boot configuration lines, URI-encoded, `\n`-separated.
   `#conf=selftest%3D1` on the front door starts a grid whose first node runs
@@ -72,8 +76,8 @@ Page to worker:
 | `{t:'input', data}` | Console input, a string or `Uint8Array`. |
 | `start`'s `screen: {width, height, canvas?}` | A terminal's screen: its size, and the page canvas's `OffscreenCanvas` (transferred), which the worker draws the kernel's changed rectangles into; without one the worker posts `blit`s. |
 | `{t:'mouse', x, y, b}` | The mouse, absolute, in screen pixels; `b`: Plan 9 buttons (1, 2, 4; 8, 16 the wheel). |
-| `{t:'key', code, down}` | A physical key (`KeyboardEvent.code`), going down or up. |
-| `{t:'text', text}` | Text that came as no key, typed as runes. |
+| `{t:'key', code, down}` | A key that types no character (or any key, with `keys=raw`), as `KeyboardEvent.code`, going down or up. |
+| `{t:'text', text}` | Characters, typed as runes: keys that type one, a phone's keyboard, pastes. |
 | `{t:'ack'}` | The last `cons` message is on screen; the next may come. |
 | `{t:'hello', hello}` | Update what this node tells the grid (`port.setHello`). |
 | `{t:'visible'}` | The page became visible: reconnect the hub socket now. |

@@ -135,7 +135,7 @@ async function landing(f) {
 	start.addEventListener('click', () => {
 		askPersist();
 		const { grid, key } = newGrid();
-		const p = { grid, key, role: 'first', name: defaultName('first'), conf: f.conf, jit: f.jit, screen: f.screen };
+		const p = { grid, key, role: 'first', name: defaultName('first'), conf: f.conf, jit: f.jit, screen: f.screen, rawKeys: f.rawKeys };
 		history.replaceState(null, '', '#' + toFragment(p));
 		current = location.hash;
 		runNode(p, true);
@@ -216,7 +216,7 @@ function joinProblem(text) {
 // ---- the node ----
 
 /**
- * @param {{ grid: string, key: string, role: string, name: string, conf: string, jit?: boolean, screen?: boolean }} p
+ * @param {{ grid: string, key: string, role: string, name: string, conf: string, jit?: boolean, screen?: boolean, rawKeys?: boolean }} p
  * @param {boolean} fresh  this tab just created the grid
  */
 async function runNode(p, fresh) {
@@ -246,7 +246,7 @@ async function runNode(p, fresh) {
 		} catch { /* no storage here: the node's console says its files are not saved */ }
 	}
 	const graphical = wantsScreen(p);
-	const scr = graphical ? screenView() : null;
+	const scr = graphical ? screenView({ rawKeys: !!p.rawKeys }) : null;
 	const ui = nodeView(p, hub, fresh, scr, () => worker.postMessage({ t: 'export' }));
 	app.replaceChildren(ui.root);
 	const cons = new Console(ui.consoleEl, { onInput: (d) => worker.postMessage({ t: 'input', data: d }) });
@@ -594,7 +594,7 @@ if (page === 'join') {
 	else {
 		const role = f.role && JOIN_ROLES.includes(f.role) ? f.role : 'term';
 		const name = f.name ?? defaultName(role);
-		const p = { grid: f.grid, key: f.key, role, name, conf: f.conf, jit: f.jit, screen: f.screen };
+		const p = { grid: f.grid, key: f.key, role, name, conf: f.conf, jit: f.jit, screen: f.screen, rawKeys: f.rawKeys };
 		history.replaceState(null, '', '#' + toFragment(p));
 		current = location.hash;
 		runNode(/** @type {any} */ (p), false);
@@ -602,7 +602,7 @@ if (page === 'join') {
 } else if (f.ok) {
 	const role = f.role ?? 'term';
 	const name = f.name ?? defaultName(role);
-	const p = { grid: f.grid, key: f.key, role, name, conf: f.conf, jit: f.jit, screen: f.screen };
+	const p = { grid: f.grid, key: f.key, role, name, conf: f.conf, jit: f.jit, screen: f.screen, rawKeys: f.rawKeys };
 	if (!f.name || !f.role) history.replaceState(null, '', '#' + toFragment(p));
 	current = location.hash;
 	runNode(/** @type {any} */ (p), false);
