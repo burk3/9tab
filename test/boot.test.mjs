@@ -102,6 +102,8 @@ test("kernel self-test", async () => {
 
 	// (c) waserror/error/nexterror
 	assert.match(line("error"), /^selftest: error ok/);
+	// locals set after waserror() and read in the handler (tools/sjlj.mjs)
+	assert.match(line("stale"), /^selftest: stale ok/);
 
 	// (d) ping-pong, with its rate
 	const pp = line("pingpong");

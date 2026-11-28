@@ -195,12 +195,13 @@ testerror(void)
 }
 
 /*
- * A local set after waserror() and read in the handler, as 9front
- * code does everywhere.  Only right because tools/build.mjs compiles
- * functions with waserror() unoptimised (locals in memory); at -O2 the
- * handler sees the value from the time of the setjmp.
+ * Locals and parameters set after waserror() and read in the handler
+ * or after it, as 9front code does everywhere.  At -O2 without
+ * tools/sjlj.mjs the handler reads the values from the time of the
+ * setjmp.  maybeerror is not inlined, so the error is a real call.
  */
 static int stalecount;
+static Chan stalechan0;
 
 static __attribute__((noinline)) void
 maybeerror(int x)
@@ -211,7 +212,7 @@ maybeerror(int x)
 }
 
 static int
-stalelocal(void)
+stalelocal(int x)
 {
 	int v;
 
@@ -219,20 +220,97 @@ stalelocal(void)
 	if(waserror())
 		return v;
 	v = 2;
-	maybeerror(nfail >= 0);
+	maybeerror(x);
 	v = 3;
 	poperror();
 	return v;
 }
 
+/* namec's shape: the Chan the handler must close */
+static int
+stalechan(int x)
+{
+	Chan *c;
+
+	c = nil;
+	if(waserror()){
+		if(c == nil)
+			return -1;
+		return c->type;
+	}
+	c = &stalechan0;
+	maybeerror(x);
+	poperror();
+	return 0;
+}
+
+static int
+staleparam(int x)
+{
+	if(waserror())
+		return x;
+	x *= 7;
+	maybeerror(x);
+	poperror();
+	return 0;
+}
+
+static void
+stalesetit(int *p, int v)
+{
+	*p = v;
+}
+
+static int
+staleaddr(int x)
+{
+	int v;
+	Qid q;
+
+	v = 1;
+	q.vers = 1;
+	if(waserror())
+		return v + q.vers;
+	stalesetit(&v, 5);
+	q.vers = 30;
+	maybeerror(x);
+	poperror();
+	return 0;
+}
+
+static int
+staleloop(int x)
+{
+	int i, n;
+
+	n = 0;
+	for(i = 0; i < 4; i++){
+		if(waserror()){
+			n += i;
+			continue;
+		}
+		if(i & 1)
+			maybeerror(x);
+		poperror();
+	}
+	return n;
+}
+
 static void
 teststale(void)
 {
-	int v;
+	int bad, one;
 
-	v = stalelocal();
-	check(v == 2, "stale: handler saw a stale local");
-	ST("stale %s: local set after waserror reads %d in the handler (want 2)\n", v == 2 ? "ok" : "FAIL", v);
+	one = nfail >= 0;	/* 1, not a constant to the compiler */
+	stalechan0.type = 42;
+	bad = 0;
+	if(stalelocal(one) != 2) bad |= 1<<0;
+	if(stalechan(one) != 42) bad |= 1<<1;
+	if(staleparam(one) != 7) bad |= 1<<2;
+	if(staleaddr(one) != 35) bad |= 1<<3;
+	if(staleloop(one) != 4) bad |= 1<<4;
+	check(bad == 0, "stale: a handler saw a stale local");
+	ST("stale %s: locals and parameters set after waserror, read in the handler (stale cases %#x)\n", bad == 0 ? "ok" : "FAIL", bad);
 }
 
 /*
