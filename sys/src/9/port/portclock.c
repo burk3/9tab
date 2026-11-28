@@ -169,8 +169,10 @@ hzclock(Ureg *ur)
 	if(up && up->state == Running){
 		if(userureg(ur)){
 			/* user profiling clock */
-			Tos *tos = (Tos*)(USTKTOP-sizeof(Tos));
-			tos->clock += TK2MS(1);
+			/* only if mapped: no faults at clock time */
+			Tos *tos = mmuuseraddr(USTKTOP-sizeof(Tos), 1);
+			if(tos != nil)
+				tos->clock += TK2MS(1);
 			segclock(ur->pc);
 		}
 

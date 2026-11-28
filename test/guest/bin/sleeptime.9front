@@ -1,0 +1,6 @@
+sleeptime: 1 ms took 1.581 ms
+sleeptime: 10 ms took 10.393 ms
+sleeptime: 50 ms took 50.806 ms
+sleeptime: 100 ms took 100.491 ms
+sleeptime: 250 ms took 250.702 ms
+sleeptime: ok

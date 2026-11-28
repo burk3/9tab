@@ -1,0 +1,23 @@
+#!/boot/rc -m /boot/rcmain
+# /boot/boot for 9back while there is no root file system: #/boot is
+# the whole system.  initcode has bound #c #d #e #p #s and opened
+# #c/cons, which cannot be read.  The console is the uart (#t/eia0),
+# behind kbdfs (echo, line editing) unless the boot configuration
+# says kbdfs=0: then rc reads the uart itself.
+/boot/bind -a /boot /bin
+/boot/bind -a '#t' /dev
+# rc -c and friends read /rc/lib/rcmain: a ram file system on /rc
+ramfs -m /rc
+mkdir /rc/lib /rc/bin
+cp /boot/rcmain /rc/lib/rcmain
+ramfs -m /tmp
+if(~ $kbdfs 0)
+	bind '#t/eia0' /dev/cons
+if not
+	kbdfs -q -s cons /dev/eia0
+if(~ $#user 0)
+	user=glenda
+echo -n $user >/dev/hostowner
+home=/
+sysname=`{cat /dev/sysname}
+exec /boot/rc -m /boot/rcmain -i </dev/cons >/dev/cons >[2=1]

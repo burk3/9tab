@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Boot 9back under Node with the terminal as its console.
 //
-//	node host/cli.mjs [-w kernel.wasm] [-c key=value]... [--conf file]
+//	node host/cli.mjs [--jit] [-w kernel.wasm] [-c key=value]... [--conf file]
 //
+// --jit runs user code with kwemu's JIT (build/9back-jit.wasm).
 // Ctrl-] quits.  The exit status is the kernel's (0 halt, 2 reboot,
 // 1 panic, trap or quit).
 
@@ -16,21 +17,24 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const QUIT = 0x1d; // Ctrl-]
 
 function usage() {
-	process.stderr.write("usage: node host/cli.mjs [-w kernel.wasm] [-c key=value]... [--conf file]\n");
+	process.stderr.write("usage: node host/cli.mjs [--jit] [-w kernel.wasm] [-c key=value]... [--conf file]\n");
 	process.exit(1);
 }
 
-let wasmPath = path.join(ROOT, "build", "9back.wasm");
+let wasmPath = null;
+let jit = false;
 const conf = [];
 const args = process.argv.slice(2);
 for (let i = 0; i < args.length; i++) {
 	const a = args[i];
-	if (a === "-w" && i + 1 < args.length) wasmPath = args[++i];
+	if (a === "--jit") jit = true;
+	else if (a === "-w" && i + 1 < args.length) wasmPath = args[++i];
 	else if (a === "-c" && i + 1 < args.length) conf.push(args[++i]);
 	else if (a === "--conf" && i + 1 < args.length) conf.push(fs.readFileSync(args[++i], "utf8").trimEnd());
 	else usage();
 }
 if (!conf.some((l) => /^console=/m.test(l))) conf.unshift("console=0");
+wasmPath ??= path.join(ROOT, "build", jit ? "9back-jit.wasm" : "9back.wasm");
 
 let bytes;
 try {
@@ -41,12 +45,15 @@ try {
 }
 
 const tty = process.stdin.isTTY;
+/** in raw mode the terminal needs CR LF; the uart sends LF alone */
+const tocrlf = (b) => Buffer.from(Buffer.from(b).toString("latin1").replace(/\r?\n/g, "\r\n"), "latin1");
 let k;
 try {
 	k = await boot({
 		wasm: bytes,
 		conf: conf.join("\n") + "\n",
-		onConsole: (b) => process.stdout.write(b),
+		jit,
+		onConsole: (b) => process.stdout.write(tty ? tocrlf(b) : b),
 	});
 } catch (e) {
 	process.stderr.write(`cli: ${e.message}\n`);
@@ -61,7 +68,7 @@ process.stdin.on("data", (d) => {
 		k.stop();
 		return;
 	}
-	k.input(tty ? Buffer.from(d.toString("latin1").replace(/\r/g, "\n"), "latin1") : d);
+	k.input(d);
 });
 process.stdin.on("end", () => {});
 

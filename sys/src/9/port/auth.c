@@ -20,19 +20,24 @@ iseve(void)
 }
 
 uintptr
-sysfversion(va_list list)
+sysfversion(Uarg *list)
 {
 	int msize, arglen, fd;
 	char *vers;
+	uintptr uvers;
 	Chan *c;
 
-	fd = va_arg(list, int);
-	msize = va_arg(list, int);
-	vers = va_arg(list, char*);
-	arglen = va_arg(list, int);
-	validaddr((uintptr)vers, arglen, 1);
+	fd = uarg(list, int);
+	msize = uarg(list, int);
+	uvers = uarg(list, uintptr);
+	arglen = uarg(list, int);
+	validaddr(uvers, arglen, 1);
+	if(arglen <= 0 || arglen > 8192)
+		error(Ebadarg);
+	vers = systmp(arglen);
+	copyin(vers, uvers, arglen);
 	/* check there's a NUL in the version string */
-	if(arglen <= 0 || memchr(vers, 0, arglen) == nil)
+	if(memchr(vers, 0, arglen) == nil)
 		error(Ebadarg);
 	c = fdtochan(fd, ORDWR, 0, 1);
 	if(waserror()){
@@ -42,38 +47,38 @@ sysfversion(va_list list)
 	msize = mntversion(c, vers, msize, arglen);
 	cclose(c);
 	poperror();
+	copyout(uvers, vers, arglen);	/* the version agreed on */
 	return msize;
 }
 
 uintptr
-sys_fsession(va_list list)
+sys_fsession(Uarg *list)
 {
 	int fd;
-	char *str;
+	uintptr str;
 	uint len;
 
 	/* deprecated; backwards compatibility only */
-	fd = va_arg(list, int);
-	str = va_arg(list, char*);
-	len = va_arg(list, uint);
+	fd = uarg(list, int);
+	str = uarg(list, uintptr);
+	len = uarg(list, uint);
 	if(len == 0)
 		error(Ebadarg);
-	validaddr((uintptr)str, len, 1);
-	*str = '\0';
+	validaddr(str, len, 1);
+	uzero(str, 1);
 	USED(fd);
 	return 0;
 }
 
 uintptr
-sysfauth(va_list list)
+sysfauth(Uarg *list)
 {
 	Chan *c, *ac;
 	char *aname;
 	int fd;
 
-	fd = va_arg(list, int);
-	aname = va_arg(list, char*);
-	validaddr((uintptr)aname, 1, 0);
+	fd = uarg(list, int);
+	aname = ustring(uarg(list, uintptr));
 	aname = validnamedup(aname, 1);
 	if(waserror()){
 		free(aname);

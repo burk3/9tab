@@ -132,7 +132,7 @@ punlock(Pool *p)
 
 	memmove(msg, pv->msg, sizeof msg);
 	iunlock(&pv->lk);
-	iprint("%.*s", sizeof pv->msg, msg);
+	iprint("%.*s", (int)sizeof pv->msg, msg);
 }
 
 void

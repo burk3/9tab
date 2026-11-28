@@ -11,7 +11,8 @@ import { boot } from "../host/kernel.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WASM = path.join(ROOT, "build", "9back.wasm");
-const PARK = "init0: user mode is not built yet; proc 0 parks";
+/* proc 0 goes on to user mode: initcode, /boot/boot, an rc prompt */
+const PROMPT = /\n% $/;
 
 /**
  * Boot with conf; call onText(all output so far, kernel) on output;
@@ -49,8 +50,8 @@ async function run(conf, until, onText = () => {}, ms = 30000) {
 	return { out: out.replace(/\r\n/g, "\n"), stats };
 }
 
-test("boot parks proc 0 without user mode", async () => {
-	const { out } = await run("console=0\n", (t) => t.includes(PARK));
+test("boot reaches the rc prompt", async () => {
+	const { out } = await run("console=0\n", (t) => PROMPT.test(t));
 	assert.match(out, /\nPlan 9\n/);
 	assert.match(out, /\d+M memory: \d+M kernel data, \d+M user/);
 	assert.doesNotMatch(out, /panic/);
@@ -58,7 +59,7 @@ test("boot parks proc 0 without user mode", async () => {
 
 test("kernel self-test", async () => {
 	let sent = false;
-	const { out, stats } = await run("console=0\nselftest=1\n", (t) => t.includes(PARK), (t, k) => {
+	const { out, stats } = await run("console=0\nselftest=1\n", (t) => PROMPT.test(t), (t, k) => {
 		if (!sent && k && t.includes("selftest: cons: waiting for a line")) {
 			sent = true;
 			k.input("hello 9back\n");

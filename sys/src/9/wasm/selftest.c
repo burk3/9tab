@@ -195,6 +195,47 @@ testerror(void)
 }
 
 /*
+ * A local set after waserror() and read in the handler, as 9front
+ * code does everywhere.  Only right because tools/build.mjs compiles
+ * functions with waserror() unoptimised (locals in memory); at -O2 the
+ * handler sees the value from the time of the setjmp.
+ */
+static int stalecount;
+
+static __attribute__((noinline)) void
+maybeerror(int x)
+{
+	if(x)
+		error("stale?");
+	stalecount++;
+}
+
+static int
+stalelocal(void)
+{
+	int v;
+
+	v = 1;
+	if(waserror())
+		return v;
+	v = 2;
+	maybeerror(nfail >= 0);
+	v = 3;
+	poperror();
+	return v;
+}
+
+static void
+teststale(void)
+{
+	int v;
+
+	v = stalelocal();
+	check(v == 2, "stale: handler saw a stale local");
+	ST("stale %s: local set after waserror reads %d in the handler (want 2)\n", v == 2 ? "ok" : "FAIL", v);
+}
+
+/*
  * (d) sleep/wakeup ping-pong between two kprocs.
  */
 enum {
@@ -355,6 +396,7 @@ selftest(void)
 	testfmt();
 	testsleep();
 	testerror();
+	teststale();
 	testpingpong();
 	testexit();
 	testcons();

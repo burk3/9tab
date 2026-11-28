@@ -7,7 +7,19 @@
 
 /*
  * The sys*() routines needn't poperror() as they return directly to syscall().
+ * User memory is reached only through uaccess.c; kernel copies made for a
+ * call (ustring, systmp) are freed when it returns.
  */
+
+enum {
+	Maxuio	= 128*1024,	/* bounce buffer for read and write */
+	Maxstat	= 64*1024,	/* stat messages */
+};
+
+static long	uread(int, uintptr, long, vlong*);
+static long	uwrite(int, uintptr, long, vlong*);
+static uint	statlen(uint);
+static uchar*	ustat(uintptr, uint);
 
 static void
 unlockfgrp(Fgrp *f)
@@ -188,35 +200,51 @@ openmode(ulong o)
 }
 
 uintptr
-sysfd2path(va_list list)
+sysfd2path(Uarg *list)
 {
 	Chan *c;
-	char *buf;
-	uint len;
+	char *buf, *s;
+	uint len, n;
 	int fd;
+	uintptr ubuf;
 
-	fd = va_arg(list, int);
-	buf = va_arg(list, char*);
-	len = va_arg(list, uint);
-	validaddr((uintptr)buf, len, 1);
+	fd = uarg(list, int);
+	ubuf = uarg(list, uintptr);
+	len = uarg(list, uint);
+	validaddr(ubuf, len, 1);
 	c = fdtochan(fd, -1, 0, 1);
-	snprint(buf, len, "%s", chanpath(c));
+	if(waserror()){
+		cclose(c);
+		nexterror();
+	}
+	s = chanpath(c);
+	n = strlen(s)+1;
+	if(n > len)
+		n = len;
+	if(n > 0){
+		buf = systmp(n);
+		snprint(buf, n, "%s", s);
+		copyout(ubuf, buf, strlen(buf)+1);
+	}
 	cclose(c);
+	poperror();
 	return 0;
 }
 
 uintptr
-syspipe(va_list list)
+syspipe(Uarg *list)
 {
 	static char *datastr[] = {"data", "data1"};
-	int fd[2], *ufd;
+	int fd[2];
+	uintptr ufd;
 	Chan *c[2];
 
-	ufd = va_arg(list, int*);
-	validaddr((uintptr)ufd, sizeof(fd), 1);
-	evenaddr((uintptr)ufd);
-	
-	ufd[0] = ufd[1] = fd[0] = fd[1] = -1;
+	ufd = uarg(list, uintptr);
+	validaddr(ufd, sizeof(fd), 1);
+	evenaddr(ufd);
+
+	fd[0] = fd[1] = -1;
+	copyout(ufd, fd, sizeof(fd));
 	c[0] = namec("#|", Atodir, 0, 0);
 	c[1] = nil;
 	if(waserror()){
@@ -234,26 +262,25 @@ syspipe(va_list list)
 	c[1] = devtab[c[1]->type]->open(c[1], ORDWR);
 	if(newfd2(fd, c) < 0)
 		error(Enofd);
-	ufd[0] = fd[0];
-	ufd[1] = fd[1];
 	poperror();
+	copyout(ufd, fd, sizeof(fd));	/* the page was written above: no new failure */
 	return 0;
 }
 
 uintptr
-sysdup(va_list list)
+sysdup(Uarg *list)
 {
 	int fd;
 	Chan *c, *oc;
 	Fgrp *f = up->fgrp;
 
-	fd = va_arg(list, int);
+	fd = uarg(list, int);
 
 	/*
 	 * Close after dup'ing, so date > #d/1 works
 	 */
 	c = fdtochan(fd, -1, 0, 1);
-	fd = va_arg(list, int);
+	fd = uarg(list, int);
 	if(fd != -1){
 		lock(&f->Lock);
 		if(fd<0 || growfd(f, fd)<0) {
@@ -284,17 +311,16 @@ sysdup(va_list list)
 }
 
 uintptr
-sysopen(va_list list)
+sysopen(Uarg *list)
 {
 	int fd;
 	Chan *c;
 	char *name;
 	ulong mode;
 
-	name = va_arg(list, char*);
-	mode = va_arg(list, ulong);
+	name = ustring(uarg(list, uintptr));
+	mode = uarg(list, ulong);
 	openmode(mode);	/* error check only */
-	validaddr((uintptr)name, 1, 0);
 	c = namec(name, Aopen, mode, 0);
 	if(waserror()){
 		cclose(c);
@@ -329,11 +355,11 @@ fdclose(int fd, int flag)
 }
 
 uintptr
-sysclose(va_list list)
+sysclose(Uarg *list)
 {
 	int fd;
 
-	fd = va_arg(list, int);
+	fd = uarg(list, int);
 	fdtochan(fd, -1, 0, 0);
 	fdclose(fd, 0);
 	return 0;
@@ -659,7 +685,6 @@ read(int fd, uchar *p, long n, vlong *offp)
 	Chan *c;
 	vlong off;
 
-	validaddr((uintptr)p, n, 1);
 	c = fdtochan(fd, OREAD, 1, 1);
 
 	if(waserror()){
@@ -719,35 +744,35 @@ read(int fd, uchar *p, long n, vlong *offp)
 }
 
 uintptr
-sys_read(va_list list)
+sys_read(Uarg *list)
 {
 	int fd;
-	void *buf;
+	uintptr buf;
 	long len;
 
-	fd = va_arg(list, int);
-	buf = va_arg(list, void*);
-	len = va_arg(list, long);
-	return (uintptr)read(fd, buf, len, nil);
+	fd = uarg(list, int);
+	buf = uarg(list, uintptr);
+	len = uarg(list, long);
+	return (uintptr)uread(fd, buf, len, nil);
 }
 
 uintptr
-syspread(va_list list)
+syspread(Uarg *list)
 {
 	int fd;
-	void *buf;
+	uintptr buf;
 	long len;
 	vlong off, *offp;
 
-	fd = va_arg(list, int);
-	buf = va_arg(list, void*);
-	len = va_arg(list, long);
-	off = va_arg(list, vlong);
+	fd = uarg(list, int);
+	buf = uarg(list, uintptr);
+	len = uarg(list, long);
+	off = uarg(list, vlong);
 	if(off != ~0ULL)
 		offp = &off;
 	else
 		offp = nil;
-	return (uintptr)read(fd, buf, len, offp);
+	return (uintptr)uread(fd, buf, len, offp);
 }
 
 static long
@@ -757,7 +782,6 @@ write(int fd, void *buf, long len, vlong *offp)
 	long m, n;
 	vlong off;
 
-	validaddr((uintptr)buf, len, 0);
 	n = 0;
 	c = fdtochan(fd, OWRITE, 1, 1);
 	if(waserror()) {
@@ -799,35 +823,35 @@ write(int fd, void *buf, long len, vlong *offp)
 }
 
 uintptr
-sys_write(va_list list)
+sys_write(Uarg *list)
 {
 	int fd;
-	void *buf;
+	uintptr buf;
 	long len;
 
-	fd = va_arg(list, int);
-	buf = va_arg(list, void*);
-	len = va_arg(list, long);
-	return (uintptr)write(fd, buf, len, nil);
+	fd = uarg(list, int);
+	buf = uarg(list, uintptr);
+	len = uarg(list, long);
+	return (uintptr)uwrite(fd, buf, len, nil);
 }
 
 uintptr
-syspwrite(va_list list)
+syspwrite(Uarg *list)
 {
 	int fd;
-	void *buf;
+	uintptr buf;
 	long len;
 	vlong off, *offp;
 
-	fd = va_arg(list, int);
-	buf = va_arg(list, void*);
-	len = va_arg(list, long);
-	off = va_arg(list, vlong);
+	fd = uarg(list, int);
+	buf = uarg(list, uintptr);
+	len = uarg(list, long);
+	off = uarg(list, vlong);
 	if(off != ~0ULL)
 		offp = &off;
 	else
 		offp = nil;
-	return (uintptr)write(fd, buf, len, offp);
+	return (uintptr)uwrite(fd, buf, len, offp);
 }
 
 static vlong
@@ -890,33 +914,35 @@ sseek(int fd, vlong o, int type)
 }
 
 uintptr
-sysseek(va_list list)
+sysseek(Uarg *list)
 {
 	int fd, t;
-	vlong n, *v;
+	vlong n;
+	uintptr v;
 
-	v = va_arg(list, vlong*);
-	evenaddr((uintptr)v);
-	validaddr((uintptr)v, sizeof(vlong), 1);
+	v = uarg(list, uintptr);
+	evenaddr(v);
+	validaddr(v, sizeof(vlong), 1);
 
-	fd = va_arg(list, int);
-	n = va_arg(list, vlong);
-	t = va_arg(list, int);
+	fd = uarg(list, int);
+	n = uarg(list, vlong);
+	t = uarg(list, int);
 
-	*v = sseek(fd, n, t);
+	n = sseek(fd, n, t);
+	copyout(v, &n, sizeof n);
 
 	return 0;
 }
 
 uintptr
-sysoseek(va_list list)
+sysoseek(Uarg *list)
 {
 	int fd, t;
 	long n;
 
-	fd = va_arg(list, int);
-	n = va_arg(list, long);
-	t = va_arg(list, int);
+	fd = uarg(list, int);
+	n = uarg(list, long);
+	t = uarg(list, int);
 	return (uintptr)sseek(fd, n, t);
 }
 
@@ -963,18 +989,21 @@ pathlast(Path *p)
 }
 
 uintptr
-sysfstat(va_list list)
+sysfstat(Uarg *list)
 {
 	char *name;
 	uchar *s;
+	uintptr us;
 	Chan *c;
 	int fd;
 	uint l, r;
 
-	fd = va_arg(list, int);
-	s = va_arg(list, uchar*);
-	l = va_arg(list, uint);
-	validaddr((uintptr)s, l, 1);
+	fd = uarg(list, int);
+	us = uarg(list, uintptr);
+	l = uarg(list, uint);
+	validaddr(us, l, 1);
+	l = statlen(l);
+	s = systmp(l);
 	c = fdtochan(fd, -1, 0, 1);
 	if(waserror()) {
 		cclose(c);
@@ -985,22 +1014,25 @@ sysfstat(va_list list)
 		r = dirsetname(name, strlen(name), s, r, l);
 	cclose(c);
 	poperror();
+	copyout(us, s, r <= l ? r : BIT16SZ);
 	return r;
 }
 
 uintptr
-sysstat(va_list list)
+sysstat(Uarg *list)
 {
 	char *name;
 	uchar *s;
+	uintptr us;
 	Chan *c;
 	uint l, r;
 
-	name = va_arg(list, char*);
-	s = va_arg(list, uchar*);
-	l = va_arg(list, uint);
-	validaddr((uintptr)s, l, 1);
-	validaddr((uintptr)name, 1, 0);
+	name = ustring(uarg(list, uintptr));
+	us = uarg(list, uintptr);
+	l = uarg(list, uint);
+	validaddr(us, l, 1);
+	l = statlen(l);
+	s = systmp(l);
 	c = namec(name, Aaccess, 0, 0);
 	if(waserror()){
 		cclose(c);
@@ -1011,17 +1043,17 @@ sysstat(va_list list)
 		r = dirsetname(name, strlen(name), s, r, l);
 	cclose(c);
 	poperror();
+	copyout(us, s, r <= l ? r : BIT16SZ);
 	return r;
 }
 
 uintptr
-syschdir(va_list list)
+syschdir(Uarg *list)
 {
 	Chan *c;
 	char *name;
 
-	name = va_arg(list, char*);
-	validaddr((uintptr)name, 1, 0);
+	name = ustring(uarg(list, uintptr));
 	c = namec(name, Atodir, 0, 0);
 	cclose(up->dot);
 	up->dot = c;
@@ -1041,7 +1073,6 @@ bindmount(int ismount, int fd, int afd, char* arg0, char* arg1, int flag, char* 
 		if(!canmount(up->pgrp))
 			error(Enoattach);
 
-		validaddr((uintptr)spec, 1, 0);
 		spec = validnamedup(spec, 1);
 		if(waserror()){
 			free(spec);
@@ -1069,14 +1100,12 @@ bindmount(int ismount, int fd, int afd, char* arg0, char* arg1, int flag, char* 
 		poperror();
 	}else{
 		spec = nil;
-		validaddr((uintptr)arg0, 1, 0);
 		c0 = namec(arg0, Abind, 0, 0);
 	}
 	if(waserror()){
 		cclose(c0);
 		nexterror();
 	}
-	validaddr((uintptr)arg1, 1, 0);
 	c1 = namec(arg1, Amount, 0, 0);
 	if(waserror()){
 		cclose(c1);
@@ -1096,56 +1125,57 @@ bindmount(int ismount, int fd, int afd, char* arg0, char* arg1, int flag, char* 
 }
 
 uintptr
-sysbind(va_list list)
+sysbind(Uarg *list)
 {
 	char *arg0, *arg1;
 	int flag;
 
-	arg0 = va_arg(list, char*);
-	arg1 = va_arg(list, char*);
-	flag = va_arg(list, int);
+	arg0 = ustring(uarg(list, uintptr));
+	arg1 = ustring(uarg(list, uintptr));
+	flag = uarg(list, int);
 	return (uintptr)bindmount(0, -1, -1, arg0, arg1, flag, nil);
 }
 
 uintptr
-sysmount(va_list list)
+sysmount(Uarg *list)
 {
 	char *arg1, *spec;
 	int flag;
 	int fd, afd;
 
-	fd = va_arg(list, int);
-	afd = va_arg(list, int);
-	arg1 = va_arg(list, char*);
-	flag = va_arg(list, int);
-	spec = va_arg(list, char*);
+	fd = uarg(list, int);
+	afd = uarg(list, int);
+	arg1 = ustring(uarg(list, uintptr));
+	flag = uarg(list, int);
+	spec = ustring(uarg(list, uintptr));
 	return (uintptr)bindmount(1, fd, afd, nil, arg1, flag, spec);
 }
 
 uintptr
-sys_mount(va_list list)
+sys_mount(Uarg *list)
 {
 	char *arg1, *spec;
 	int flag;
 	int fd;
 
-	fd = va_arg(list, int);
-	arg1 = va_arg(list, char*);
-	flag = va_arg(list, int);
-	spec = va_arg(list, char*);
+	fd = uarg(list, int);
+	arg1 = ustring(uarg(list, uintptr));
+	flag = uarg(list, int);
+	spec = ustring(uarg(list, uintptr));
 	return (uintptr)bindmount(1, fd, -1, nil, arg1, flag, spec);
 }
 
 uintptr
-sysunmount(va_list list)
+sysunmount(Uarg *list)
 {
 	Chan *cmount, *cmounted;
 	char *name, *old;
+	uintptr uname;
 
-	name = va_arg(list, char*);
-	old = va_arg(list, char*);
+	uname = uarg(list, uintptr);
+	old = ustring(uarg(list, uintptr));
+	name = uname != 0 ? ustring(uname) : nil;
 
-	validaddr((uintptr)old, 1, 0);
 	cmount = namec(old, Amount, 0, 0);
 	if(waserror()){
 		cclose(cmount);
@@ -1154,7 +1184,6 @@ sysunmount(va_list list)
 	if(name == nil)
 		cunmount(cmount, nil);
 	else{
-		validaddr((uintptr)name, 1, 0);
 		cmounted = namec(name, Aunmount, OREAD, 0);
 		if(waserror()){
 			cclose(cmounted);
@@ -1170,17 +1199,16 @@ sysunmount(va_list list)
 }
 
 uintptr
-syscreate(va_list list)
+syscreate(Uarg *list)
 {
 	int fd, mode, perm;
 	char *name;
 	Chan *c;
 
-	name = va_arg(list, char*);
-	mode = va_arg(list, int);
-	perm = va_arg(list, int);
+	name = ustring(uarg(list, uintptr));
+	mode = uarg(list, int);
+	perm = uarg(list, int);
 	openmode(mode&~OEXCL);	/* error check only; OEXCL okay here */
-	validaddr((uintptr)name, 1, 0);
 	c = namec(name, Acreate, mode, perm);
 	if(waserror()){
 		cclose(c);
@@ -1194,13 +1222,12 @@ syscreate(va_list list)
 }
 
 uintptr
-sysremove(va_list list)
+sysremove(Uarg *list)
 {
 	char *name;
 	Chan *c;
 
-	name = va_arg(list, char*);
-	validaddr((uintptr)name, 1, 0);
+	name = ustring(uarg(list, uintptr));
 	c = namec(name, Aremove, 0, 0);
 	/*
 	 * Removing mount points is disallowed to avoid surprises
@@ -1255,36 +1282,35 @@ wstat(Chan *c, uchar *d, int nd)
 }
 
 uintptr
-syswstat(va_list list)
+syswstat(Uarg *list)
 {
 	char *name;
 	uchar *s;
+	uintptr us;
 	Chan *c;
 	uint l;
 
-	name = va_arg(list, char*);
-	s = va_arg(list, uchar*);
-	l = va_arg(list, uint);
-	validaddr((uintptr)s, l, 0);
-	validstat(s, l);
-	validaddr((uintptr)name, 1, 0);
+	name = ustring(uarg(list, uintptr));
+	us = uarg(list, uintptr);
+	l = uarg(list, uint);
+	s = ustat(us, l);
 	c = namec(name, Aaccess, 0, 0);
 	return (uintptr)wstat(c, s, l);
 }
 
 uintptr
-sysfwstat(va_list list)
+sysfwstat(Uarg *list)
 {
 	uchar *s;
+	uintptr us;
 	Chan *c;
 	uint l;
 	int fd;
 
-	fd = va_arg(list, int);
-	s = va_arg(list, uchar*);
-	l = va_arg(list, uint);
-	validaddr((uintptr)s, l, 0);
-	validstat(s, l);
+	fd = uarg(list, int);
+	us = uarg(list, uintptr);
+	l = uarg(list, uint);
+	s = ustat(us, l);
 	c = fdtochan(fd, -1, 1, 1);
 	return (uintptr)wstat(c, s, l);
 }
@@ -1324,17 +1350,17 @@ packoldstat(uchar *buf, Dir *d)
 }
 
 uintptr
-sys_stat(va_list list)
+sys_stat(Uarg *list)
 {
 	char *name;
-	uchar *s;
+	uchar s[116];
+	uintptr us;
 	Chan *c;
 	Dir *d;
 
-	name = va_arg(list, char*);
-	s = va_arg(list, uchar*);
-	validaddr((uintptr)s, 116, 1);
-	validaddr((uintptr)name, 1, 0);
+	name = ustring(uarg(list, uintptr));
+	us = uarg(list, uintptr);
+	validaddr(us, 116, 1);
 	c = namec(name, Aaccess, 0, 0);
 	if(waserror()){
 		cclose(c);
@@ -1352,21 +1378,23 @@ sys_stat(va_list list)
 	poperror();
 	cclose(c);
 	poperror();
+	copyout(us, s, sizeof s);
 	return 0;
 }
 
 uintptr
-sys_fstat(va_list list)
+sys_fstat(Uarg *list)
 {
 	char *name;
-	uchar *s;
+	uchar s[116];
+	uintptr us;
 	Chan *c;
 	Dir *d;
 	int fd;
 
-	fd = va_arg(list, int);
-	s = va_arg(list, uchar*);
-	validaddr((uintptr)s, 116, 1);
+	fd = uarg(list, int);
+	us = uarg(list, uintptr);
+	validaddr(us, 116, 1);
 	c = fdtochan(fd, -1, 0, 1);
 	if(waserror()){
 		cclose(c);
@@ -1384,17 +1412,86 @@ sys_fstat(va_list list)
 	poperror();
 	cclose(c);
 	poperror();
+	copyout(us, s, sizeof s);
 	return 0;
 }
 
 uintptr
-sys_wstat(va_list)
+sys_wstat(Uarg*)
 {
 	error("old wstat system call - recompile");
 }
 
 uintptr
-sys_fwstat(va_list)
+sys_fwstat(Uarg*)
 {
 	error("old fwstat system call - recompile");
+}
+
+static long
+uread(int fd, uintptr ubuf, long len, vlong *offp)
+{
+	uchar *buf;
+	long n;
+
+	validaddr(ubuf, len, 1);
+	if(len > Maxuio)
+		len = Maxuio;
+	buf = systmp(len);
+	n = read(fd, buf, len, offp);
+	if(n > 0)
+		copyout(ubuf, buf, n);
+	return n;
+}
+
+static long
+uwrite(int fd, uintptr ubuf, long len, vlong *offp)
+{
+	uchar *buf;
+	long m, n, tot;
+	vlong off;
+
+	validaddr(ubuf, len, 0);
+	if(len <= Maxuio){
+		buf = systmp(len);
+		copyin(buf, ubuf, len);
+		return write(fd, buf, len, offp);
+	}
+	buf = systmp(Maxuio);
+	off = offp != nil ? *offp : 0;
+	for(tot = 0; tot < len; tot += n){
+		m = len - tot;
+		if(m > Maxuio)
+			m = Maxuio;
+		copyin(buf, ubuf+tot, m);
+		n = write(fd, buf, m, offp != nil ? &off : nil);
+		off += n;
+		if(n < m){
+			tot += n;
+			break;
+		}
+	}
+	return tot;
+}
+
+static uint
+statlen(uint l)
+{
+	if(l > Maxstat)
+		l = Maxstat;
+	return l;
+}
+
+static uchar*
+ustat(uintptr us, uint l)
+{
+	uchar *s;
+
+	validaddr(us, l, 0);
+	if(l > Maxstat)
+		error(Ebadstat);
+	s = systmp(l);
+	copyin(s, us, l);
+	validstat(s, l);
+	return s;
 }

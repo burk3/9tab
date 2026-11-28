@@ -68,15 +68,21 @@ struct FPsave
 
 struct FPalloc
 {
-	FPsave;
+	union { FPsave; FPsave	FPsave; };
 
 	FPalloc	*link;	/* when context nests */
 };
 
+/*
+ * A user Proc's whole CPU state, FP included, is kwemu's struct kw_regs
+ * (kw.h), kept here; there is no lazy FP.  fpsave stacks the FP state
+ * saved for note handlers (fpunotify/fpunoted).
+ */
 struct PFPU
 {
 	int	fpstate;
 	FPalloc	*fpsave;
+	uvlong	kwregs[100] __attribute__((aligned(16)));
 };
 
 enum
@@ -120,7 +126,7 @@ struct Conf
  */
 struct MMMU
 {
-	PTE*	mmutop;		/* first level user page table */
+	uintptr	mmupgd;		/* root kwemu runs on now; 0 none */
 };
 
 /*
@@ -130,8 +136,9 @@ struct MMMU
 
 struct PMMU
 {
-	Page	*mmufree;
-	uintptr	tpidr;
+	Page	*mmuroot;	/* Sv48 root table (kwemu's format) */
+	Page	*mmuused;	/* the other table pages */
+	Page	*mmufree;	/* table pages kept for reuse */
 };
 
 #include "../port/portdat.h"

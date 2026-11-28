@@ -52,6 +52,7 @@ extern int stackid(Proc*);
 /* clock.c */
 extern void clockinit(void);
 extern void clockpoll(void);
+extern void clockpoll1(Ureg*);
 extern void clockshutdown(void);
 extern void idlehands(void);
 
@@ -74,8 +75,12 @@ extern int isaconfig(char*, int, ISAConf*);
 extern void links(void);
 extern void selftest(void);
 
-/* trap/mmu/fpu: the user-mode milestone (stubs.c for now) */
+/* trap.c, mmu.c: user mode on kwemu */
 extern void trapinit(void);
+extern void fpuread(Proc*, FPsave*);
+extern void fpuwrite(Proc*, FPsave*);
+extern void mmuflushva(uintptr);
+extern void checkmmu(uintptr, uintptr);
 extern int userureg(Ureg*);
 extern void evenaddr(uintptr);
 extern void setkernur(Ureg*, Proc*);
@@ -86,10 +91,6 @@ extern void procrestore(Proc *);
 extern void dumpstack(void);
 extern void dumpregs(Ureg*);
 extern void touser(uintptr);
-extern void fpuprocsetup(Proc*);
-extern void fpuprocfork(Proc*);
-extern void fpuprocsave(Proc*);
-extern void fpuprocrestore(Proc*);
 
 /* mmu */
 #define	getpgcolor(a)	0

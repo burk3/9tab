@@ -172,6 +172,8 @@ machinit(void)
 void
 init0(void)
 {
+	uintptr usp, frame[5];
+
 	chandevinit();
 
 	if(!waserror()){
@@ -190,9 +192,16 @@ init0(void)
 	if(getconf("selftest") != nil)
 		selftest();
 
-	print("init0: user mode is not built yet; proc 0 parks\n");
-	for(;;)
-		tsleep(&up->sleep, return0, nil, 60*60*1000);
+	/* initcode's stack, as arm64's init0 builds it, through uaccess.c */
+	usp = USTKTOP-sizeof(Tos) - 8 - sizeof(uintptr)*4;
+	memset(frame, 0, sizeof frame);
+	frame[0] = usp + 1*sizeof(uintptr);	/* sp[0] = &sp[1] */
+	frame[1] = usp + 4*sizeof(uintptr);	/* sp[1] = "boot" at &sp[4] */
+	strcpy((char*)&frame[4], "boot");
+	copyout(usp, frame, sizeof frame);
+
+	splhi();
+	touser(usp);
 }
 
 /*

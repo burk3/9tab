@@ -11,7 +11,7 @@ enum
 	Qboot = 0x1000,
 
 	Nrootfiles = 32,
-	Nbootfiles = 32,
+	Nbootfiles = 128,
 };
 
 typedef struct Dirlist Dirlist;
@@ -109,6 +109,7 @@ rootreset(void)
 	addrootdir("root");
 	addrootdir("srv");
 	addrootdir("shr");
+	addrootdir("tmp");	/* 9back: a ramfs until there is a root file system */
 }
 
 static Chan*

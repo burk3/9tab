@@ -878,6 +878,7 @@ procread(Chan *c, void *va, long n, vlong off)
 	uintptr addr;
 	Segment *s;
 	Ureg kur;
+	FPsave fps;
 	Waitq *wq;
 	Proc *p;
 	
@@ -915,7 +916,8 @@ procread(Chan *c, void *va, long n, vlong off)
 	switch(QID(c->qid)){
 	case Qmem:
 		addr = off2addr(off);
-		if(addr < KZERO)
+		/* kernel and user addresses overlap (KZERO 0): only user memory here */
+		if(addr < USTKTOP)
 			return procctlmemio(c, p, addr, va, n, 1);
 
 		if(!iseve() || poolisoverlap(secrmem, (uchar*)addr, n))
@@ -993,9 +995,11 @@ procread(Chan *c, void *va, long n, vlong off)
 			goto fpregread;
 		/* wet floor */
 	case Qfpregs:
-		if((p->fpstate & ~FPnotify) < FPinactive)
+		/* the FP state is in the Proc's kw_regs (trap.c) */
+		if(p->kp)
 			error(Enoreg);
-		rptr = (uchar*)p->fpsave;
+		fpuread(p, &fps);
+		rptr = (uchar*)&fps;
 	fpregread:
 		rsize = sizeof(FPsave);
 	regread:
@@ -1177,6 +1181,7 @@ procwrite(Chan *c, void *va, long n, vlong off)
 	char buf[ERRMAX];
 	ulong offset;
 	uchar *rptr;
+	FPsave fps;
 	Proc *p;
 
 	offset = off;
@@ -1237,12 +1242,17 @@ procwrite(Chan *c, void *va, long n, vlong off)
 			goto fpregwrite;
 		else {
 	case Qfpregs:
-			if(p->notified)
-				notefpsave(p);
+			if(p->kp)
+				error(Enoreg);
+			if(offset >= sizeof(FPsave))
+				n = 0;
+			else if(offset+n > sizeof(FPsave))
+				n = sizeof(FPsave) - offset;
+			fpuread(p, &fps);
+			memmove((uchar*)&fps+offset, va, n);
+			fpuwrite(p, &fps);
+			break;
 		}
-		if((p->fpstate & ~FPnotify) < FPinactive)
-			error(Enoreg);
-		rptr = (uchar*)p->fpsave;
 	fpregwrite:
 		if(rptr == nil)
 			error(Enoreg);

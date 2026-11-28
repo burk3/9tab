@@ -420,35 +420,6 @@ validaddr(uintptr addr, ulong len, int write)
 	}
 }
 
-/*
- * &s[0] is known to be a valid address.
- */
-void*
-vmemchr(void *s, int c, ulong n)
-{
-	uintptr a;
-	ulong m;
-	void *t;
-
-	a = (uintptr)s;
-	for(;;){
-		m = BY2PG - (a & (BY2PG-1));
-		if(n <= m)
-			break;
-		/* spans pages; handle this page */
-		t = memchr((void*)a, c, m);
-		if(t != nil)
-			return t;
-		a += m;
-		n -= m;
-		if(a < KZERO)
-			validaddr(a, 1, 0);
-	}
-
-	/* fits in one page */
-	return memchr((void*)a, c, n);
-}
-
 Segment*
 seg(Proc *p, uintptr addr, int dolock)
 {

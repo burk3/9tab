@@ -81,7 +81,7 @@ delay(int n)
  * reaches the scheduler must not run timers again underneath.
  */
 void
-clockpoll(void)
+clockpoll1(Ureg *ureg)
 {
 	int s;
 
@@ -90,9 +90,17 @@ clockpoll(void)
 	s = splhi();
 	m->inclock = 1;
 	m->intr++;
-	timerintr(&clockureg, 0);
+	timerintr(ureg, 0);
 	m->inclock = 0;
 	splx(s);
+}
+
+/* from the kernel (scheduler, idle): not a user context */
+void
+clockpoll(void)
+{
+	clockureg.psr = 5;	/* EL1h */
+	clockpoll1(&clockureg);
 }
 
 /*

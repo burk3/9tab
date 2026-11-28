@@ -23,6 +23,11 @@ extern void setsp(uintptr);
 extern char __stack_low[], __stack_high[];
 
 uintptr procentrysp(int);
+ulong stackused(Proc*);
+
+enum {
+	Stackpaint	= 0xa5,	/* unused kernel stack */
+};
 void procentry(int);
 
 static Proc*
@@ -106,8 +111,37 @@ stackcheck(Proc *p)
 void
 stackfree(Proc *p)
 {
+	stackused(p);
 	host_stack_free(stackid(p));
 	p->sched.entry = nil;
+}
+
+/*
+ * The deepest a kernel stack has been (high-water mark of the paint
+ * kprocchild puts down); "kstackreport" in the boot configuration
+ * prints every new maximum.
+ */
+ulong kstackmax;
+
+ulong
+stackused(Proc *p)
+{
+	uchar *lo, *a;
+	ulong n;
+	static int report = -1;
+
+	lo = (uchar*)canary(p) + sizeof(uvlong);
+	for(a = lo; a < (uchar*)p && *a == Stackpaint; a++)
+		;
+	n = (uchar*)p - a;
+	if(n > kstackmax){
+		kstackmax = n;
+		if(report < 0)
+			report = getconf("kstackreport") != nil;
+		if(report)
+			iprint("kstack: new maximum %lud bytes (%s)\n", n, p->text);
+	}
+	return n;
 }
 
 /*
@@ -116,25 +150,9 @@ stackfree(Proc *p)
 void
 kprocchild(Proc *p, void (*entry)(void))
 {
+	memset((uchar*)canary(p) + sizeof(uvlong), Stackpaint, KSTACK - sizeof(uvlong));
 	*canary(p) = STACKCANARY;
 	p->sched.entry = entry;
-}
-
-static void
-forkret(void)
-{
-	panic("forkret: user mode is not built yet");
-}
-
-/*
- * A forked user Proc starts by returning to user mode with the
- * parent's registers (r0 = 0): the user-mode milestone.
- */
-void
-forkchild(Proc *p, Ureg*)
-{
-	*canary(p) = STACKCANARY;
-	p->sched.entry = forkret;
 }
 
 /* the boot stack's canary, set by main */

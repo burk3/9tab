@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: MIT
+// Extract named paths from the 9front arm64 userland seed tar
+// (vendor/seed/9front-arm64.tar) into a directory, keeping modes.
+//
+//	node tools/seedget.mjs [-t seed.tar] [-o build/seedfs] path...
+//
+// A path names a file or a directory (everything under it), as in the
+// tar (/arm64/bin/rc, /rc/lib).  Files already extracted with the same
+// size and mtime are left alone.  As a module: seedget(paths, opts).
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { untar } from "../host/tar.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+export const SEEDTAR = path.join(ROOT, "vendor", "seed", "9front-arm64.tar");
+export const SEEDFS = path.join(ROOT, "build", "seedfs");
+
+/**
+ * @param {string[]} want  tar paths ("/arm64/bin/rc")
+ * @param {{tar?: string, out?: string}} [opts]
+ * @returns {string[]} the host files written or found current
+ */
+export function seedget(want, opts = {}) {
+	const tarfile = opts.tar ?? SEEDTAR;
+	const out = opts.out ?? SEEDFS;
+	const names = want.map((w) => w.replace(/^\/+/, "").replace(/\/+$/, ""));
+	const stamp = path.join(out, ".seedget");
+	let have = {};
+	try { have = JSON.parse(fs.readFileSync(stamp, "utf8")); } catch {}
+	const tarst = fs.statSync(tarfile);
+	const key = `${tarst.size} ${tarst.mtimeMs}`;
+	const missing = names.filter((n) => have[n] !== key || !fs.existsSync(path.join(out, n)));
+	const got = new Set();
+	if (missing.length > 0) {
+		const bytes = new Uint8Array(fs.readFileSync(tarfile));
+		for (const e of untar(bytes)) {
+			const hit = missing.find((n) => e.name === n || e.name.startsWith(n + "/"));
+			if (hit === undefined) continue;
+			const dst = path.join(out, e.name);
+			if (e.type === "dir") {
+				fs.mkdirSync(dst, { recursive: true });
+			} else if (e.type === "file") {
+				fs.mkdirSync(path.dirname(dst), { recursive: true });
+				fs.writeFileSync(dst, e.data);
+				try { fs.chmodSync(dst, e.mode & 0o777); } catch {}
+				fs.utimesSync(dst, e.mtime, e.mtime);
+			}
+			got.add(hit);
+		}
+		for (const n of missing) {
+			if (!got.has(n)) throw new Error(`seedget: ${n} is not in ${tarfile}`);
+			have[n] = key;
+		}
+		fs.mkdirSync(out, { recursive: true });
+		fs.writeFileSync(stamp, JSON.stringify(have, null, 1));
+	}
+	return names.map((n) => path.join(out, n));
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	const args = process.argv.slice(2);
+	const opts = {};
+	const paths = [];
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === "-t") opts.tar = args[++i];
+		else if (args[i] === "-o") opts.out = args[++i];
+		else paths.push(args[i]);
+	}
+	if (paths.length === 0) {
+		console.error("usage: node tools/seedget.mjs [-t seed.tar] [-o dir] path...");
+		process.exit(1);
+	}
+	for (const f of seedget(paths, opts)) console.log(path.relative(ROOT, f));
+}

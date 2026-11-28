@@ -10,6 +10,8 @@
  * @property {string} [conf]  boot configuration, plan9.ini style (`key=value` lines)
  * @property {(bytes: Uint8Array) => void} [onConsole]  console output
  * @property {(message: string) => void} [onPanic]  the kernel's panic message
+ * @property {boolean} [jit]  run user code with kwemu's JIT tier; needs the
+ *   kernel built with it (build/9back-jit.wasm); off by default
  */
 
 /**
@@ -27,6 +29,8 @@
  * @property {{switches: number, started: number, freed: number, idles: number, yields: number, events: Array<[string, number]>}} stats
  * @property {WebAssembly.Memory} memory
  */
+
+import { createJitHost } from "./jit.mjs";
 
 const IRQ_CONS = 1 << 0;
 const MAXEVENTS = 4096;
@@ -224,8 +228,20 @@ export async function boot(opts) {
 		},
 	};
 
+	// a kernel linked with kwemu-jit.o imports its JIT host (AGENTS.md, "JIT host")
+	let ex = /** @type {any} */ (null);
+	let jit = null;
+	if (WebAssembly.Module.imports(module).some((i) => i.module === "unkernel")) {
+		jit = createJitHost({
+			memory: () => memory,
+			table: () => ex?.__indirect_function_table,
+			enabled: !!opts.jit,
+		});
+		/** @type {any} */ (imports).unkernel = jit.imports;
+	} else if (opts.jit)
+		throw new Error("boot({ jit: true }) needs the kernel built with kwemu's JIT (build/9back-jit.wasm)");
 	const instance = await WebAssembly.instantiate(module, imports);
-	const ex = /** @type {any} */ (instance.exports);
+	ex = /** @type {any} */ (instance.exports);
 	memory = ex.memory;
 	irqAddr = ex.hostirq() >>> 0;
 	procEntry = WebAssembly.promising(ex.proc_entry);
@@ -249,5 +265,6 @@ export async function boot(opts) {
 		},
 		stats,
 		memory,
+		jit: jit ? jit.stats : null,
 	};
 }

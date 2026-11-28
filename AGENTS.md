@@ -28,9 +28,9 @@ something it states, change the statement in the same piece of work.
 | `web/` | The browser page(s). Static files, no bundler. |
 | `server/` | The hub server (static site + per-grid ethernet switch over WebSocket). Node `.mjs`, no dependencies. |
 | `tools/` | Build and image tools, Node `.mjs` scripts. |
-| `test/` | Tests, `node --test`. |
+| `test/` | Tests, `node --test`. `test/guest/`: arm64 test programs (C), their binaries in `bin/` (built in the 9front VM by `test/guest/build.mjs`, with each one's output on real 9front as `bin/NAME.9front`). |
 | `vendor/` | Gitignored: downloaded toolchains, the 9front arm64 userland seed, anything fetched. |
-| `build/` | Gitignored: all build outputs (`build/9back.wasm`, root images). |
+| `build/` | Gitignored: all build outputs (`build/9back.wasm`, `build/9back-jit.wasm`, root images, `build/seedfs/`: files extracted from the seed by `tools/seedget.mjs`). |
 
 ## Architecture decisions (fixed; do not relitigate, raise problems instead)
 
@@ -164,7 +164,11 @@ Switches resolve promises, so a kernel that never idles would run on
 microtasks alone; the host therefore resumes the next stack from a
 macrotask at least every 20 ms (`YIELDMS` in `host/kernel.mjs`), and the
 kernel takes interrupts and timers on every pass through the scheduler
-stack and in idle (nothing else delivers them).
+stack (after the stopped Proc is off `up`) and in idle. User code runs in
+slices of kwemu's budget; each slice end polls the IRQ word and the clock
+and, at least every 20 ms, calls `host_idle(0)` so that the host's event
+loop runs even while a program spins. `boot({ jit: true })` with
+`build/9back-jit.wasm` provides the JIT host below (`createJitHost`).
 
 JIT host (only when the kernel links `build/kwemu-jit.o`; import module
 `unkernel`, kwemu's name for it; owned by `host/jit.mjs`, `createJitHost`;
@@ -186,8 +190,8 @@ the work that introduces them, in this section, before the code is written.
 ## Building and running
 
 ```sh
-node tools/build.mjs            # everything that is stale -> build/9back.wasm
-node host/cli.mjs               # boot it under Node (Ctrl-] quits)
+node tools/build.mjs            # everything that is stale -> build/9back.wasm, build/9back-jit.wasm
+node host/cli.mjs [--jit]       # boot it under Node (Ctrl-] quits)
 node --test test/               # tests
 ```
 
@@ -199,8 +203,20 @@ symlinks, LF line endings everywhere.
 The kernel configuration is `sys/src/9/wasm/9back` (9front `mkdevc`
 syntax); `tools/build.mjs` generates `build/gen/conf.c`, `errstr.h` and
 `systab.h` from it and from the forked sources. Adding a device is one line
-under `dev` plus its `devX.c`. Extra compiler flags: `CFLAGS` in the
-environment. Toolchain: zig 0.17.1 (clang 22).
+under `dev` plus its `devX.c`. Its `bootdir` section lists the files of
+`#/boot` (host path or `seed:/path` in the userland seed tar, then the
+name; `dir/*`), linked into the kernel image. kwemu is `build/kwemu.o`
+(`build/kwemu-jit.o` in `9back-jit.wasm`, linked `--export-table`), built
+by `tools/build-emu.mjs`, which build.mjs runs. Extra compiler flags:
+`CFLAGS` in the environment. Toolchain: zig 0.17.1 (clang 22).
+
+Until the root file system exists, `#/boot/boot` (`sys/src/9/wasm/boot`) is
+an rc script: it binds `/boot` on `/bin`, puts ramfs on `/rc` (for
+`/rc/lib/rcmain`) and `/tmp`, and runs rc on the console, through kbdfs
+unless the boot configuration says `kbdfs=0` (rc then reads the uart
+itself; the tests do that). Other configuration keys: `selftest=1` (the
+kernel self-test before proc 0 enters user mode), `kstackreport=1` (print
+every new kernel-stack high-water mark).
 
 ## Dialect
 
@@ -239,6 +255,27 @@ Plan 9 C changes made in the forked sources so that clang builds them
   contended `lock`/`ilock` can never be released, so it panics.
   Kprocs end with `pexit("", 1)`: returning leaves them `Broken`
   (as on 9front). A nil store does not fault.
+- **Locals across waserror().** Plan 9 compilers keep locals in memory, and
+  9front code sets locals after `waserror()` and reads them in the
+  handler or after `poperror()`; under clang -O2 the handler sees their
+  values from the time of the setjmp. `tools/build.mjs` therefore compiles
+  every kernel function whose body contains `waserror(` unoptimised
+  (`#pragma clang optimize off` around it, in a copy under
+  `build/gen/sjlj` with `#line`), and fails if a `waserror(` is outside a
+  function body it can see. Never hide `waserror`/`setjmp` in a new macro
+  or in a body that does not have `{` and `}` in column 0.
+- **User memory.** No kernel code dereferences a user address (decision 8;
+  KZERO is 0, so nothing could tell one from a kernel address): system
+  calls take their arguments with `uarg(list, T)` (8-byte slots copied
+  from the user stack; `T` may not be a pointer type), user addresses are
+  `uintptr`, and every access goes through `port/uaccess.c`: `copyin`,
+  `copyout`, `uzero`, `uptrin`/`uptrout`, `ustrlen`/`ustrdup`,
+  `ustring` and `systmp` (kernel copies freed when the system call
+  returns), and `uaddr`/`uaddrn` (a kernel pointer to user bytes within
+  one page, valid until the next sleep). `namec` and friends take kernel
+  strings only.
+- **Variadic sizes.** `-Wno-format` hides it: a `sizeof`, `nelem` or
+  `usize` passed to `%d` or `%.*s` is 64 bits read as 32; cast to `int`.
 
 ## Rules for workers
 

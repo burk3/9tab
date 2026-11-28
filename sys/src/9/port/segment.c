@@ -1086,13 +1086,13 @@ segfree1(Segment *s, uintptr from, uintptr to)
 }
 
 static int
-withsegrange(void *va, uintptr len, int (*fun)(Segment*, uintptr, uintptr))
+withsegrange(uintptr va, uintptr len, int (*fun)(Segment*, uintptr, uintptr))
 {
 	uintptr from, to, top;
 	Segment *s;
 	int flush;
 
-	from = (uintptr)va;
+	from = va;
 	to = from + len;
 	if(to < from || to > USTKTOP)
 		error(Ebadarg);
@@ -1123,13 +1123,13 @@ withsegrange(void *va, uintptr len, int (*fun)(Segment*, uintptr, uintptr))
 }
 
 int
-segflush(void *va, uintptr len)
+segflush(uintptr va, uintptr len)
 {
 	return withsegrange(va, len, segflush1);
 }
 
 int
-segfree(void *va, uintptr len)
+segfree(uintptr va, uintptr len)
 {
 	return withsegrange(va, len, segfree1);
 }
@@ -1266,10 +1266,10 @@ segmentioproc(void *arg)
 			}
 			switch(sio->cmd){
 			case Cread:
-				memmove(sio->data, sio->addr, sio->dlen);
+				copyin(sio->data, sio->addr, sio->dlen);
 				break;
 			case Cwrite:
-				memmove(sio->addr, sio->data, sio->dlen);
+				copyout(sio->addr, sio->data, sio->dlen);
 				if(sio->s->flushme)
 					segflush(sio->addr, sio->dlen);
 				break;
@@ -1306,7 +1306,7 @@ segio(Segio *sio, Segment *s, void *a, long n, vlong off, int read)
 			n = m - off;
 		}
 
-		if((uintptr)a < KZERO) {
+		if(0) {	/* a is always kernel memory: system calls bounce (uaccess.c) */
 			b = smalloc(n);
 			if(waserror()){
 				free(b);
@@ -1336,7 +1336,7 @@ segio(Segio *sio, Segment *s, void *a, long n, vlong off, int read)
 		sio->cmd = Cnone;
 		kproc("segmentio", segmentioproc, sio);
 	}
-	sio->addr = (char*)s->base + off;
+	sio->addr = s->base + off;
 	sio->data = b;
 	sio->dlen = n;
 	docmd(sio, read ? Cread : Cwrite);

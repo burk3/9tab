@@ -109,9 +109,11 @@ _Noreturn void
 schedinit(void)
 {
 	for(;;){
+		/* first: up must not be the stopped Proc while timers and
+		   interrupts run, or their wakeup of it is lost (ready of up) */
+		procstopped();
 		hostpoll();
 		clockpoll();
-		procstopped();
 		sched();
 	}
 }
@@ -150,11 +152,14 @@ kexit(Ureg*)
 
 	cycles(&t);
 
-	/* precise time accounting, kernel exit */
-	tos = (Tos*)(USTKTOP-sizeof(Tos));
+	/* precise time accounting, kernel exit (Tos through uaccess.c) */
+	if(waserror())
+		return;
+	tos = uaddrn(USTKTOP-sizeof(Tos), sizeof(Tos), 1);
 	tos->kcycles += t - up->kentry;
 	tos->pcycles = t + up->pcycles;
 	tos->pid = up->pid;
+	poperror();
 }
 
 static void
@@ -717,7 +722,7 @@ newproc(void)
 			unlock(&procalloc.Lock);
 			return nil;
 		}
-		b = malloc(KSTACK+sizeof(Proc));
+		b = mallocalign(KSTACK+sizeof(Proc), 16, 0, 0);	/* Proc.kwregs is 16-aligned */
 		if(b == nil){
 			unlock(&procalloc.Lock);
 			return nil;
@@ -738,7 +743,7 @@ newproc(void)
 	p->kfpstate = FPinit;
 #endif
 	p->procctl = 0;
-	p->noteureg = nil;
+	p->noteureg = 0;
 	p->dbgreg = nil;
 	p->nerrlab = 0;
 	p->errstr = p->errbuf0;
@@ -1287,6 +1292,7 @@ pexit(char *exitstr, int freemem)
 
 	up->alarm = 0;
 	timerdel(&up->Timer);
+	systmpfree(up);	/* exits from inside a system call */
 	pt = proctrace;
 	if(pt != nil)
 		pt(up, SDead, 0);
@@ -1392,7 +1398,7 @@ pexit(char *exitstr, int freemem)
 	freenote(up->lastnote);
 	up->lastnote = nil;
 	up->notified = 0;
-	up->noteureg = nil;
+	up->noteureg = 0;
 	up->dbgreg = nil;
 
 	/* release debuggers */

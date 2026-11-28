@@ -10,8 +10,15 @@
 
 #include	<a.out.h>
 
+/*
+ * User memory is reached only through uaccess.c (decision 8): arguments
+ * come from uarg(), user addresses are uintptr.
+ */
+static long*	semword(uintptr);
+static Segment*	semseg(uintptr);
+
 uintptr
-sysr1(va_list)
+sysr1(Uarg*)
 {
 	if(!iseve())
 		error(Eperm);
@@ -25,7 +32,7 @@ abortion(void)
 }
 
 uintptr
-sysrfork(va_list list)
+sysrfork(Uarg *list)
 {
 	/*
 	 * Code using RFNOMNT expects to block all but
@@ -37,7 +44,7 @@ sysrfork(va_list list)
 	int n, i;
 	Proc *p;
 
-	flag = va_arg(list, ulong);
+	flag = uarg(list, ulong);
 	/* Check flags before we commit */
 	if((flag & (RFFDG|RFCFDG)) == (RFFDG|RFCFDG))
 		error(Ebadarg);
@@ -295,7 +302,7 @@ beswav(uvlong v)
 }
 
 uintptr
-sysexec(va_list list)
+sysexec(Uarg *list)
 {
 	union {
 		struct {
@@ -304,24 +311,25 @@ sysexec(va_list list)
 		} ehdr;
 		char buf[256];
 	} u;
-	char *progarg[32+1], **argv, **argp;
-	char *file, *elem, *args, *charp, *a, *e;
-	int i, n, indir, nargs, argc;
-	ulong magic, ssize, nbytes;
+	char *progarg[32+1], *ia[8*32+2];
+	char *file, *elem, *args, *a, *img, *sp;
+	int i, n, indir, nargs, argc, nia;
+	ulong magic, ssize, nbytes, sbytes;
 	uintptr entry, text, data, bss, adata, abss, ebss, tstk, align;
+	uintptr ufile, uargp, ua, ubase, *argv;
 	Segment *s, *ts;
-	Image *img;
+	Image *img0;
 	Tos *tos;
 	Chan *tc;
 	Fgrp *f;
 
-	file = va_arg(list, char*);
-	validaddr((uintptr)file, 1, 0);
-	argp = va_arg(list, char**);
-	evenaddr((uintptr)argp);
-	validaddr((uintptr)argp, 2*BY2WD, 0);
-	if(*argp == nil)
+	ufile = uarg(list, uintptr);
+	uargp = uarg(list, uintptr);
+	evenaddr(uargp);
+	validaddr(uargp, 2*BY2WD, 0);
+	if(uptrin(uargp) == 0)
 		error(Ebadarg);
+	file = ustring(ufile);
 
 	if(waserror()){
 		/* Disaster after commit */
@@ -376,14 +384,15 @@ sysexec(va_list list)
 	qunlock(&up->seglock);
 	poperror();	/* up->seglock */
 
-	/* Setup TOS; paged in on demand */
-	tos = (Tos*)(tstk - sizeof(Tos));
-	memset(tos, 0, sizeof(Tos));
-	tos->cyclefreq = m->cyclefreq;
-
-	/* Stash interpreter args below TOS */
-	charp = (char*)tos;
+	/*
+	 * The new stack is built in kernel memory and copied out once the
+	 * new address space is in place (decision 8).  Interpreter
+	 * arguments are kept in ia[], lowest first; nbytes counts the
+	 * strings and the Tos above them.
+	 */
+	nbytes = sizeof(Tos);
 	argc = 0;
+	nia = 0;
 
 	/* Read a.out(6) header */
 	for(indir=0;;indir++){
@@ -403,11 +412,10 @@ sysexec(va_list list)
 		/* First arg becomes complete file name */
 		if(indir == 0) {
 			argc++;
-			n = strlen(file)+1;
-			charp -= n;
-			if(charp <= (char*)tstk-USTKSIZE)
-				error(Enovmem);
-			memmove(charp, file, n);
+			memmove(ia+1, ia, nia*sizeof(ia[0]));
+			ia[0] = file;
+			nia++;
+			nbytes += strlen(file)+1;
 		} else if(indir >= 8)
 			error(Ebadexec);
 
@@ -417,19 +425,21 @@ sysexec(va_list list)
 
 		/* Push interpreter args in reverse order */
 		argc += i;
+		memmove(ia+i, ia, nia*sizeof(ia[0]));
+		nia += i;
 		while(--i >= 0) {
-			a = progarg[i];
-			n = strlen(a)+1;
-			charp -= n;
-			if(charp <= (char*)tstk-USTKSIZE)
-				error(Enovmem);
-			memmove(charp, a, n);
+			n = strlen(progarg[i])+1;
+			ia[i] = systmp(n);
+			memmove(ia[i], progarg[i], n);
+			nbytes += n;
 		}
+		if(nbytes >= USTKSIZE)
+			error(Enovmem);
 		cclose(tc);
 		poperror();	/* tc */
 
 		/* Open interpreter */
-		tc = namec(progarg[0], Aopen, OEXEC, 0);
+		tc = namec(ia[0], Aopen, OEXEC, 0);
 		if(waserror()){
 			cclose(tc);
 			nexterror();
@@ -472,7 +482,7 @@ sysexec(va_list list)
 	data = beswal(u.ehdr.data);
 	bss = beswal(u.ehdr.bss);
 	align = BY2PG-1;
-	
+
 	abss = (adata + data + align) & ~align;
 	ebss = (adata + data + bss + align) & ~align;
 	if(adata >= (USTKTOP-USTKSIZE) || abss >= (USTKTOP-USTKSIZE) || ebss >= (USTKTOP-USTKSIZE))
@@ -480,82 +490,62 @@ sysexec(va_list list)
 
 	/* Replace argv[0] with script name */
 	if(indir){
-		n = strlen(charp)+1;
-		charp += n;
-		n = strlen(elem)+1;
-		charp -= n;
-		if(charp <= (char*)tstk-USTKSIZE)
-			error(Enovmem);
-		memmove(charp, elem, n);
-		argp++;
+		nbytes -= strlen(ia[0])+1;
+		ia[0] = elem;
+		nbytes += strlen(elem)+1;
+		uargp += BY2WD;
 	}
 
 	/* Count user arguments */
-	nbytes = (char*)tstk - charp;
-	for(i = 0; (a = argp[i]) != nil; i++) {
-		validaddr((uintptr)a, 1, 0);
-		if((e = vmemchr(a, 0, USTKSIZE-nbytes)) == nil)
+	for(i = 0; (ua = uptrin(uargp + i*BY2WD)) != 0; i++) {
+		if((n = ustrlen(ua, USTKSIZE-nbytes)) < 0)
 			error(Ebadarg);
-		nbytes += (e - a) + 1;
+		nbytes += n + 1;
 		if(nbytes >= USTKSIZE)
 			error(Enovmem);
-		/* crossing page boundary? */
-		if(((uintptr)&argp[i]&(BY2PG-1)) >= BY2PG-BY2WD)
-			validaddr((uintptr)&argp[i+1], BY2WD, 0);
 	}
 	argc += i;
 	if(argc < 1)
 		error(Ebadarg);
 
 	ssize = BY2WD*((ulong)argc+1) + ((nbytes+(BY2WD-1)) & ~(BY2WD-1));
-
-	/*
-	 * 8-byte align SP for those (e.g. sparc) that need it.
-	 * execregs() will subtract another 4 bytes for argc.
-	 */
-	if(BY2WD == 4 && (ssize+4) & 7)
-		ssize += 4;
-
 	if(PGROUND(ssize) >= USTKSIZE)
 		error(Enovmem);
 
-	/* save interpreter args */
-	a = charp;
-
 	/*
-	 * Now we know the actual stack size and argument count,
-	 * copy in the strings to charp and build argv[] array.
+	 * The image of the new stack top: argv[], then the strings,
+	 * then Tos at USTKTOP.  User addresses are ubase + offset.
 	 */
-	argv = (char**)(tstk - ssize);
-	charp = (char*)tstk - nbytes;
-
-	i = 0;
-	if(indir)	/* move interpreter args down before user args */
-	for(; i < argc && a < (char*)tos; i++) {
-		n = strlen(a) + 1;
-		memmove(charp, a, n);
-		argv[i] = charp + (USTKTOP-tstk);
-		charp += n;
-		a += n;
+	img = systmp(ssize);
+	ubase = USTKTOP - ssize;
+	argv = (uintptr*)img;
+	tos = (Tos*)(img + ssize - sizeof(Tos));
+	tos->cyclefreq = m->cyclefreq;
+	sp = img + ssize - nbytes;
+	sbytes = nbytes - sizeof(Tos);
+	for(i = 0; i < nia; i++){
+		n = strlen(ia[i])+1;
+		memmove(sp, ia[i], n);
+		argv[i] = ubase + (sp - img);
+		sp += n;
 	}
-	for(; i < argc; i++) {
-		a = *argp++;
-		validaddr((uintptr)a, 1, 0);
-		if(charp >= (char*)tos
-		|| (e = vmemchr(a, 0, (char*)tos-charp)) == nil)
-			error(Ebadarg);
-		n = (e - a) + 1;
-		memmove(charp, a, n);
-		argv[i] = charp + (USTKTOP-tstk);
-		charp += n;
+	for(; i < argc; i++){
+		ua = uptrin(uargp + (i-nia)*BY2WD);
+		if(ua == 0 || (n = ustrlen(ua, (char*)tos - sp)) < 0)
+			error(Ebadarg);	/* changed under us */
+		copyin(sp, ua, n);
+		sp[n] = '\0';
+		argv[i] = ubase + (sp - img);
+		sp += n+1;
 	}
-	argv[i] = nil;
+	argv[i] = 0;
 
-	/* Copy args for proc(3); easiest from new process's stack */
-	a = (char*)tstk - nbytes;
-	nargs = charp - a;
+	/* Copy args for proc(3) */
+	a = img + ssize - nbytes;
+	nargs = sp - a;
 	if(nargs > 128)	/* don't waste too much space on huge arg lists */
 		nargs = 128;
+	USED(sbytes);
 	if((args = malloc(nargs)) == nil)
 		error(Enomem);
 	if(waserror()){
@@ -575,23 +565,23 @@ sysexec(va_list list)
 
 	/* Attach text segment */
 	/* attachimage returns a locked cache image */
-	img = attachimage(tc, (PGROUND(text)+PGROUND(data))>>PGSHIFT);
-	if((ts = img->s) != nil && ts->flen == text){
-		assert(ts->image == img);
+	img0 = attachimage(tc, (PGROUND(text)+PGROUND(data))>>PGSHIFT);
+	if((ts = img0->s) != nil && ts->flen == text){
+		assert(ts->image == img0);
 		incref(&ts->Ref);
-		putimage(img);
+		putimage(img0);
 	} else {
 		if(waserror()){
-			putimage(img);
+			putimage(img0);
 			nexterror();
 		}
 		ts = newseg(SG_TEXT | SG_RONLY, UTZERO, PGROUND(text)>>PGSHIFT);
-		ts->image = img;
+		ts->image = img0;
 		ts->fstart = 0;
 		ts->flen = text;
-		img->s = ts;
-		unlock(&img->Lock);
-		poperror();	/* img */
+		img0->s = ts;
+		unlock(&img0->Lock);
+		poperror();	/* img0 */
 	}
 
 	/*
@@ -619,10 +609,10 @@ sysexec(va_list list)
 
 	/* Data. Shared. */
 	s = newseg(SG_DATA, adata, PGROUND(data)>>PGSHIFT);
-	s->image = img;
+	s->image = img0;
 	s->fstart = text;
 	s->flen = data;
-	incref(&img->Ref);
+	incref(&img0->Ref);
 	attachseg(up, DSEG, s);
 
 	/* BSS. Zero fill on demand */
@@ -641,7 +631,7 @@ sysexec(va_list list)
 	poperror();	/* elem, file */
 	poperror();	/* up->seg[SSEG] */
 
-	if(tc == img->c){
+	if(tc == img0->c){
 		/* avoid double caching */
 		tc->flag &= ~CCACHE;
 		cclunk(tc);
@@ -668,7 +658,7 @@ sysexec(va_list list)
 	up->lastnote = nil;
 	up->notify = nil;
 	up->notified = 0;
-	up->noteureg = nil;
+	up->noteureg = 0;
 	up->privatemem = 0;
 	up->noswap = 0;
 	up->pcycles = -up->kentry;
@@ -680,17 +670,21 @@ sysexec(va_list list)
 
 	/*
 	 *  At this point, the mmu contains info about the old address
-	 *  space and needs to be flushed
+	 *  space and needs to be flushed; then the new stack top goes in
+	 *  (its pages fault in like the program's own).
 	 */
 	flushmmu();
+	if(waserror()){
+		pprint("exec: cannot write the new stack: %s\n", up->errstr);
+		pexit(up->errstr, 1);
+	}
+	copyout(ubase, img, ssize);
+	poperror();
 
 	if(up->hang)
 		up->procctl = Proc_stopme;
 
-	tos = (Tos*)(USTKTOP - sizeof(Tos));
-	argv = (char**)(USTKTOP - ssize);
-
-	return execregs(entry, argc, argv, tos);
+	return execregs(entry, argc, ubase, USTKTOP - sizeof(Tos));
 }
 
 int
@@ -700,11 +694,11 @@ return0(void*)
 }
 
 uintptr
-syssleep(va_list list)
+syssleep(Uarg *list)
 {
 	long ms;
 
-	ms = va_arg(list, long);
+	ms = uarg(list, long);
 	if(ms <= 0) {
 		if (up->edf != nil && (up->edf->flags & Admitted))
 			edfyield();
@@ -717,30 +711,33 @@ syssleep(va_list list)
 }
 
 uintptr
-sysalarm(va_list list)
+sysalarm(Uarg *list)
 {
-	return procalarm(va_arg(list, ulong));
+	return procalarm(uarg(list, ulong));
 }
 
 
 uintptr
-sysexits(va_list list)
+sysexits(Uarg *list)
 {
 	char *status;
 	char *inval = "invalid exit string";
 	char buf[ERRMAX];
+	uintptr ustatus;
+	long n;
 
-	status = va_arg(list, char*);
-	if(status != nil){
+	ustatus = uarg(list, uintptr);
+	status = nil;
+	if(ustatus != 0){
 		if(waserror())
 			status = inval;
 		else{
-			validaddr((uintptr)status, 1, 0);
-			if(vmemchr(status, 0, ERRMAX) == nil){
-				memmove(buf, status, ERRMAX);
-				buf[ERRMAX-1] = 0;
-				status = buf;
-			}
+			n = ustrlen(ustatus, ERRMAX);
+			if(n < 0)
+				n = ERRMAX-1;
+			copyin(buf, ustatus, n);
+			buf[n] = 0;
+			status = buf;
 			poperror();
 		}
 
@@ -749,46 +746,54 @@ sysexits(va_list list)
 }
 
 uintptr
-sys_wait(va_list list)
+sys_wait(Uarg *list)
 {
 	ulong pid;
 	Waitmsg w;
-	OWaitmsg *ow;
+	OWaitmsg ow;
+	uintptr uow;
 
-	ow = va_arg(list, OWaitmsg*);
-	if(ow == nil)
+	uow = uarg(list, uintptr);
+	if(uow == 0)
 		pid = pwait(nil);
 	else {
-		validaddr((uintptr)ow, sizeof(OWaitmsg), 1);
-		evenaddr((uintptr)ow);
+		validaddr(uow, sizeof(OWaitmsg), 1);
+		evenaddr(uow);
 		pid = pwait(&w);
 	}
-	if(ow != nil){
-		readnum(0, ow->pid, NUMSIZE, w.pid, NUMSIZE);
-		readnum(0, ow->time+TUser*NUMSIZE, NUMSIZE, w.time[TUser], NUMSIZE);
-		readnum(0, ow->time+TSys*NUMSIZE, NUMSIZE, w.time[TSys], NUMSIZE);
-		readnum(0, ow->time+TReal*NUMSIZE, NUMSIZE, w.time[TReal], NUMSIZE);
-		strncpy(ow->msg, w.msg, sizeof(ow->msg)-1);
-		ow->msg[sizeof(ow->msg)-1] = '\0';
+	if(uow != 0){
+		readnum(0, ow.pid, NUMSIZE, w.pid, NUMSIZE);
+		readnum(0, ow.time+TUser*NUMSIZE, NUMSIZE, w.time[TUser], NUMSIZE);
+		readnum(0, ow.time+TSys*NUMSIZE, NUMSIZE, w.time[TSys], NUMSIZE);
+		readnum(0, ow.time+TReal*NUMSIZE, NUMSIZE, w.time[TReal], NUMSIZE);
+		strncpy(ow.msg, w.msg, sizeof(ow.msg)-1);
+		ow.msg[sizeof(ow.msg)-1] = '\0';
+		copyout(uow, &ow, sizeof ow);
 	}
 	return pid;
 }
 
 uintptr
-sysawait(va_list list)
+sysawait(Uarg *list)
 {
-	char *p;
+	char buf[3*NUMSIZE+2*ERRMAX];
+	uintptr p;
 	Waitmsg w;
-	uint n;
+	uint n, l;
 
-	p = va_arg(list, char*);
-	n = va_arg(list, uint);
-	validaddr((uintptr)p, n, 1);
+	p = uarg(list, uintptr);
+	n = uarg(list, uint);
+	validaddr(p, n, 1);
 	pwait(&w);
-	return (uintptr)snprint(p, n, "%d %lud %lud %lud %q",
+	if(n > sizeof buf)
+		n = sizeof buf;
+	l = snprint(buf, n, "%d %lud %lud %lud %q",
 		w.pid,
 		w.time[TUser], w.time[TSys], w.time[TReal],
 		w.msg);
+	if(n > 0)
+		copyout(p, buf, l+1);
+	return (uintptr)l;
 }
 
 void
@@ -805,59 +810,63 @@ werrstr(char *fmt, ...)
 }
 
 static int
-generrstr(char *buf, uint nbuf)
+generrstr(uintptr buf, uint nbuf)
 {
-	char *err;
+	char *err, kbuf[ERRMAX];
 
 	if(nbuf == 0)
 		error(Ebadarg);
 	if(nbuf > ERRMAX)
 		nbuf = ERRMAX;
-	validaddr((uintptr)buf, nbuf, 1);
+	validaddr(buf, nbuf, 1);
+	copyin(kbuf, buf, nbuf);
+	kbuf[nbuf-1] = 0;
 
 	err = up->errstr;
-	utfecpy(err, err+nbuf, buf);
-	utfecpy(buf, buf+nbuf, up->syserrstr);
+	utfecpy(err, err+nbuf, kbuf);
+	utfecpy(kbuf, kbuf+nbuf, up->syserrstr);
+	copyout(buf, kbuf, strlen(kbuf)+1);
 
 	up->errstr = up->syserrstr;
 	up->syserrstr = err;
-	
+
 	return 0;
 }
 
 uintptr
-syserrstr(va_list list)
+syserrstr(Uarg *list)
 {
-	char *buf;
+	uintptr buf;
 	uint len;
 
-	buf = va_arg(list, char*);
-	len = va_arg(list, uint);
+	buf = uarg(list, uintptr);
+	len = uarg(list, uint);
 	return (uintptr)generrstr(buf, len);
 }
 
 /* compatibility for old binaries */
 uintptr
-sys_errstr(va_list list)
+sys_errstr(Uarg *list)
 {
-	return (uintptr)generrstr(va_arg(list, char*), 64);
+	return (uintptr)generrstr(uarg(list, uintptr), 64);
 }
 
 uintptr
-sysnotify(va_list list)
+sysnotify(Uarg *list)
 {
-	int (*f)(void*, char*);
-	f = va_arg(list, void*);
-	if(f != nil)
-		validaddr((uintptr)f, sizeof(void*), 0);
-	up->notify = f;
+	uintptr f;
+
+	f = uarg(list, uintptr);
+	if(f != 0)
+		validaddr(f, sizeof(void*), 0);
+	up->notify = (int(*)(void*, char*))f;	/* a user address, never called */
 	return 0;
 }
 
 int
 donotify(Ureg *ureg)
 {
-	Ureg *nureg;
+	uintptr nureg;
 	char *msg;
 
 	if(up->procctl)
@@ -879,14 +888,19 @@ donotify(Ureg *ureg)
 	qunlock(&up->debug);
 
 	if(up->notify == nil
-	|| (nureg = notify(ureg, msg)) == nil){
+	|| (nureg = notify(ureg, msg)) == 0){
 		if(up->lastnote->flag == NDebug)
 			pprint("suicide: %s\n", msg);
 		pexit(msg, up->lastnote->flag!=NDebug);
 	}
 
 	/* word under Ureg is old ureg */
-	*(Ureg**)((uintptr)nureg-BY2WD) = up->noteureg;
+	if(waserror()){
+		pprint("suicide: bad stack in notify\n");
+		pexit("Suicide", 0);
+	}
+	uptrout(nureg-BY2WD, up->noteureg);
+	poperror();
 	up->noteureg = nureg;
 
 	splhi();
@@ -894,12 +908,12 @@ donotify(Ureg *ureg)
 }
 
 uintptr
-sysnoted(va_list list)
+sysnoted(Uarg *list)
 {
-	Ureg *nureg;
+	uintptr nureg;
 	int arg;
 
-	arg = va_arg(list, int);
+	arg = uarg(list, int);
 
 	qlock(&up->debug);
 	if(up->notified){
@@ -913,7 +927,7 @@ sysnoted(va_list list)
 	qunlock(&up->debug);
 
 	nureg = up->noteureg;
-	if(!okaddr((uintptr)nureg-BY2WD, BY2WD+sizeof(Ureg), 0)){
+	if(!okaddr(nureg-BY2WD, BY2WD+sizeof(Ureg), 0)){
 		pprint("suicide: bad ureg in noted or call to noted when not notified\n");
 		pexit("Suicide", 0);
 	}
@@ -922,7 +936,7 @@ sysnoted(va_list list)
 	case NCONT:
 	case NRSTR:
 		/* word under Ureg is old ureg */
-		up->noteureg = *(Ureg**)((uintptr)nureg-BY2WD);
+		up->noteureg = uptrin(nureg-BY2WD);
 		/* wet floor */
 	case NSAVE:
 		if(noted(up->dbgreg, nureg, arg)){
@@ -947,12 +961,12 @@ sysnoted(va_list list)
 }
 
 uintptr
-syssegbrk(va_list list)
+syssegbrk(Uarg *list)
 {
 	int i;
 	Segment *s;
 
-	s = seg(up, va_arg(list, uintptr), 0);
+	s = seg(up, uarg(list, uintptr), 0);
 	if(s == nil)
 		error(Ebadarg);
 
@@ -968,22 +982,21 @@ syssegbrk(va_list list)
 	if(i < 0)
 		error(Ebadarg);
 
-	return ibrk(i, va_arg(list, uintptr));
+	return ibrk(i, uarg(list, uintptr));
 }
 
 uintptr
-syssegattach(va_list list)
+syssegattach(Uarg *list)
 {
 	int attr;
 	char *name;
 	uintptr va;
 	ulong len;
 
-	attr = va_arg(list, int);
-	name = va_arg(list, char*);
-	va = va_arg(list, uintptr);
-	len = va_arg(list, ulong);
-	validaddr((uintptr)name, 1, 0);
+	attr = uarg(list, int);
+	name = ustring(uarg(list, uintptr));
+	va = uarg(list, uintptr);
+	len = uarg(list, ulong);
 	name = validnamedup(name, 1);
 	if(waserror()){
 		free(name);
@@ -996,7 +1009,7 @@ syssegattach(va_list list)
 }
 
 uintptr
-syssegdetach(va_list list)
+syssegdetach(Uarg *list)
 {
 	int i;
 	Segment *s;
@@ -1007,7 +1020,7 @@ syssegdetach(va_list list)
 		nexterror();
 	}
 
-	s = seg(up, va_arg(list, uintptr), 0);
+	s = seg(up, uarg(list, uintptr), 0);
 	if(s == nil)
 		error(Ebadarg);
 
@@ -1030,42 +1043,40 @@ syssegdetach(va_list list)
 }
 
 uintptr
-syssegflush(va_list list)
+syssegflush(Uarg *list)
 {
-	uintptr len;
-	void *va;
+	uintptr va, len;
 
-	va = va_arg(list, void*);
-	len = va_arg(list, ulong);
+	va = uarg(list, uintptr);
+	len = uarg(list, ulong);
 	return segflush(va, len);
 }
 
 uintptr
-syssegfree(va_list list)
+syssegfree(Uarg *list)
 {
-	uintptr len;
-	void *va;
+	uintptr va, len;
 
-	va = va_arg(list, void*);
-	len = va_arg(list, ulong);
+	va = uarg(list, uintptr);
+	len = uarg(list, ulong);
 	return segfree(va, len);
 }
 
 /* For binary compatibility */
 uintptr
-sysbrk_(va_list list)
+sysbrk_(Uarg *list)
 {
-	return ibrk(BSEG, va_arg(list, uintptr));
+	return ibrk(BSEG, uarg(list, uintptr));
 }
 
 uintptr
-sysrendezvous(va_list list)
+sysrendezvous(Uarg *list)
 {
 	uintptr tag, val, new;
 	Proc *p, **l;
 
-	tag = va_arg(list, uintptr);
-	new = va_arg(list, uintptr);
+	tag = uarg(list, uintptr);
+	new = uarg(list, uintptr);
 	l = &REND(up->rgrp, tag);
 
 	lock(&up->rgrp->Lock);
@@ -1182,7 +1193,7 @@ sysrendezvous(va_list list)
 
 /* Add semaphore p with addr a to list in seg. */
 static void
-semqueue(Segment *s, long *a, Sema *p)
+semqueue(Segment *s, uintptr a, Sema *p)
 {
 	memset(p, 0, sizeof *p);
 	p->addr = a;
@@ -1206,10 +1217,10 @@ semdequeue(Segment *s, Sema *p)
 
 /* Wake up n waiters with addr a on list in seg. */
 static void
-semwakeup(Segment *s, long *a, long n)
+semwakeup(Segment *s, uintptr a, long n)
 {
 	Sema *p;
-	
+
 	lock(&s->sema.Rendez.Lock);
 	for(p=s->sema.next; p!=&s->sema && n>0; p=p->next){
 		if(p->addr == a && p->waiting){
@@ -1224,28 +1235,32 @@ semwakeup(Segment *s, long *a, long n)
 
 /* Add delta to semaphore and wake up waiters as appropriate. */
 static long
-semrelease(Segment *s, long *addr, long delta)
+semrelease(Segment *s, uintptr addr, long delta)
 {
-	long value;
+	long value, *w;
 
-	do
-		value = *addr;
-	while(!cmpswap(addr, value, value+delta));
+	do{
+		w = semword(addr);
+		value = *w;
+	}while(!cmpswap(w, value, value+delta));
 	semwakeup(s, addr, delta);
 	return value+delta;
 }
 
 /* Try to acquire semaphore using compare-and-swap */
 static int
-canacquire(long *addr)
+canacquire(uintptr addr)
 {
-	long value;
-	
-	while((value=*addr) > 0)
-		if(cmpswap(addr, value, value-1))
+	long value, *w;
+
+	for(;;){
+		w = semword(addr);
+		if((value=*w) <= 0)
+			return 0;
+		if(cmpswap(w, value, value-1))
 			return 1;
-	return 0;
-}		
+	}
+}
 
 /* Should we wake up? */
 static int
@@ -1257,7 +1272,7 @@ semawoke(void *p)
 
 /* Acquire semaphore (subtract 1). */
 static int
-semacquire(Segment *s, long *addr, int block)
+semacquire(Segment *s, uintptr addr, int block)
 {
 	int acquired;
 	Sema phore;
@@ -1288,7 +1303,7 @@ semacquire(Segment *s, long *addr, int block)
 
 /* Acquire semaphore or time-out */
 static int
-tsemacquire(Segment *s, long *addr, ulong ms)
+tsemacquire(Segment *s, uintptr addr, ulong ms)
 {
 	int timedout, acquired;
 	ulong t;
@@ -1327,70 +1342,57 @@ tsemacquire(Segment *s, long *addr, ulong ms)
 }
 
 uintptr
-syssemacquire(va_list list)
+syssemacquire(Uarg *list)
 {
 	int block;
-	long *addr;
+	uintptr addr;
 	Segment *s;
 
-	addr = va_arg(list, long*);
-	block = va_arg(list, int);
-	evenaddr((uintptr)addr);
-	s = seg(up, (uintptr)addr, 0);
-	if(s == nil || (s->type&SG_RONLY) != 0 || (uintptr)addr+sizeof(long) > s->top){
-		validaddr((uintptr)addr, sizeof(long), 1);
-		error(Ebadarg);
-	}
-	if(*addr < 0)
+	addr = uarg(list, uintptr);
+	block = uarg(list, int);
+	s = semseg(addr);
+	if(*semword(addr) < 0)
 		error(Ebadarg);
 	return (uintptr)semacquire(s, addr, block);
 }
 
 uintptr
-systsemacquire(va_list list)
+systsemacquire(Uarg *list)
 {
-	long *addr;
+	uintptr addr;
 	ulong ms;
 	Segment *s;
 
-	addr = va_arg(list, long*);
-	ms = va_arg(list, ulong);
-	evenaddr((uintptr)addr);
-	s = seg(up, (uintptr)addr, 0);
-	if(s == nil || (s->type&SG_RONLY) != 0 || (uintptr)addr+sizeof(long) > s->top){
-		validaddr((uintptr)addr, sizeof(long), 1);
-		error(Ebadarg);
-	}
-	if(*addr < 0)
+	addr = uarg(list, uintptr);
+	ms = uarg(list, ulong);
+	s = semseg(addr);
+	if(*semword(addr) < 0)
 		error(Ebadarg);
 	return (uintptr)tsemacquire(s, addr, ms);
 }
 
 uintptr
-syssemrelease(va_list list)
+syssemrelease(Uarg *list)
 {
-	long *addr, delta;
+	uintptr addr;
+	long delta;
 	Segment *s;
 
-	addr = va_arg(list, long*);
-	delta = va_arg(list, long);
-	evenaddr((uintptr)addr);
-	s = seg(up, (uintptr)addr, 0);
-	if(s == nil || (s->type&SG_RONLY) != 0 || (uintptr)addr+sizeof(long) > s->top){
-		validaddr((uintptr)addr, sizeof(long), 1);
-		error(Ebadarg);
-	}
+	addr = uarg(list, uintptr);
+	delta = uarg(list, long);
+	s = semseg(addr);
 	/* delta == 0 is a no-op, not a release */
-	if(delta < 0 || *addr < 0)
+	if(delta < 0 || *semword(addr) < 0)
 		error(Ebadarg);
 	return (uintptr)semrelease(s, addr, delta);
 }
 
 /* For binary compatibility */
 uintptr
-sys_nsec(va_list list)
+sys_nsec(Uarg *list)
 {
-	vlong *v;
+	uintptr v;
+	vlong ns;
 
 	/* return in register on 64bit machine */
 	if(sizeof(uintptr) == sizeof(vlong)){
@@ -1398,22 +1400,23 @@ sys_nsec(va_list list)
 		return (uintptr)nsec();
 	}
 
-	v = va_arg(list, vlong*);
-	evenaddr((uintptr)v);
-	validaddr((uintptr)v, sizeof(vlong), 1);
-	*v = nsec();
+	v = uarg(list, uintptr);
+	evenaddr(v);
+	validaddr(v, sizeof(vlong), 1);
+	ns = nsec();
+	copyout(v, &ns, sizeof ns);
 	return 0;
 }
 
 #include "systab.h"
 
 int
-dosyscall(ulong scallnr, Sargs *args, uintptr *retp)
+dosyscall(ulong scallnr, uintptr uargs, uintptr *retp)
 {
 	vlong startns, stopns;
 	uintptr ret;
 	int s;
-	
+
 	SET(startns);
 
 	m->syscall++;
@@ -1422,14 +1425,13 @@ dosyscall(ulong scallnr, Sargs *args, uintptr *retp)
 	s = spllo();
 
 	if(!waserror()){
-		evenaddr((uintptr)args);
-		validaddr((uintptr)args, sizeof(Sargs), 0);
-
-		up->s = *args;
+		evenaddr(uargs);
+		validaddr(uargs, sizeof(Sargs), 0);
+		copyin(&up->s, uargs, sizeof(Sargs));
 		up->scallnr = scallnr;
 
 		if(up->procctl == Proc_tracesyscall){
-			syscallfmt(scallnr, userpc(), (va_list)up->s.args);
+			syscallfmt(scallnr, userpc(), up->s.args);
 			splhi();
 			up->procctl = Proc_stopme;
 			procctl();
@@ -1441,8 +1443,9 @@ dosyscall(ulong scallnr, Sargs *args, uintptr *retp)
 			error(Ebadarg);
 		}
 		up->psstate = sysctab[scallnr];
-		ret = systab[scallnr]((va_list)up->s.args);			
+		ret = systab[scallnr](up->s.args);
 		poperror();
+		systmpfree(up);
 		if(scallnr == NOTED){
 			/* special case: noted() changes the ureg, return without setting *retp */
 			splx(s);
@@ -1456,6 +1459,7 @@ dosyscall(ulong scallnr, Sargs *args, uintptr *retp)
 		up->syserrstr = up->errstr;
 		up->errstr = e;
 		ret = -1;
+		systmpfree(up);
 	}
 	if(up->nerrlab){
 		int i;
@@ -1468,7 +1472,7 @@ dosyscall(ulong scallnr, Sargs *args, uintptr *retp)
 	*retp = ret;
 	if(up->procctl == Proc_tracesyscall){
 		stopns = uptime();
-		sysretfmt(scallnr, (va_list)up->s.args, ret, startns, stopns);
+		sysretfmt(scallnr, up->s.args, ret, startns, stopns);
 		splhi();
 		up->procctl = Proc_stopme;
 		procctl();
@@ -1477,4 +1481,24 @@ dosyscall(ulong scallnr, Sargs *args, uintptr *retp)
 	up->insyscall = 0;
 	up->psstate = nil;
 	return 0;
+}
+
+static long*
+semword(uintptr addr)
+{
+	return uaddrn(addr, sizeof(long), 1);
+}
+
+static Segment*
+semseg(uintptr addr)
+{
+	Segment *s;
+
+	evenaddr(addr);
+	s = seg(up, addr, 0);
+	if(s == nil || (s->type&SG_RONLY) != 0 || addr+sizeof(long) > s->top){
+		validaddr(addr, sizeof(long), 1);
+		error(Ebadarg);
+	}
+	return s;
 }

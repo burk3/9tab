@@ -1671,15 +1671,13 @@ char isfrog[256]={
  *  a) is in valid memory.
  *  b) is shorter than 2^16 bytes, so it can fit in a 9P string field.
  *  c) contains no frogs.
- * The first byte is known to be addressible by the requester, so the
- * routine works for kernel and user memory both.
+ * The name is in kernel memory: system calls copy user names in first
+ * (uaccess.c), since with KZERO 0 a user address cannot be recognised.
  * The parameter slashok flags whether a slash character is an error
  * or a valid character.
  *
- * The parameter dup flags whether the string should be copied
- * out of user space before being scanned the second time.
- * (Otherwise a malicious thread could remove the NUL, causing us
- * to access unchecked addresses.) 
+ * The parameter dup flags whether the string should be returned
+ * as a new copy.
  */
 static char*
 validname0(char *aname, int slashok, int dup, uintptr pc)
@@ -1689,12 +1687,7 @@ validname0(char *aname, int slashok, int dup, uintptr pc)
 	Rune r;
 
 	name = aname;
-	if((uintptr)name < KZERO){
-		if(!dup)
-			print("warning: validname called from %#p with user pointer", pc);
-		ename = vmemchr(name, 0, (1<<16));
-	}else
-		ename = memchr(name, 0, (1<<16));
+	ename = memchr(name, 0, (1<<16));
 
 	if(ename==nil || ename-name>=(1<<16))
 		error(Etoolong);

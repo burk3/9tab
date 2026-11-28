@@ -118,10 +118,19 @@ struct Alarms
 	Proc	*head;
 };
 
+/*
+ * System call arguments, copied in from the user stack: one 8-byte
+ * slot each, as 9front arm64 passes them (ints in the low half).
+ * The sys*() functions take them with uarg(); a user address is a
+ * uintptr, never a pointer (uarg refuses pointer types), and is
+ * reached only through the copy routines of uaccess.c.
+ */
+typedef uvlong	Uarg;
 struct Sargs
 {
-	uchar	args[MAXSYSARG*BY2WD];
+	Uarg	args[MAXSYSARG];
 };
+#define	uarg(l, T)	(((void)sizeof(char[__builtin_classify_type((T)0) == 5 ? -1 : 1])), (T)*(l)++)
 
 /*
  * Access types in namec & channel flags
@@ -407,7 +416,7 @@ struct Physseg
 struct Sema
 {
 	Rendez	Rendez;
-	long	*addr;
+	uintptr	addr;
 	int	waiting;
 	Sema	*next;
 	Sema	*prev;
@@ -457,7 +466,7 @@ struct Segio
 	Segment	*s;
 
 	char	*data;
-	char	*addr;
+	uintptr	addr;		/* in the segment, a user address */
 	int	dlen;
 	int	cmd;
 	char	*err;
@@ -795,7 +804,8 @@ struct Proc
 	uintptr	qpc;		/* pc calling last blocking qlock */
 	QLock	*eql;		/* interruptable eqlock */
 
-	Ureg	*noteureg;	/* User registers for notes */
+	uintptr	noteureg;	/* User registers for notes (a user address) */
+	void	*systmp;	/* kernel copies made for the current system call (uaccess.c) */
 	Ureg	*dbgreg;	/* User registers for devproc */
 
 	PFPU;			/* machine specific fpu state */
