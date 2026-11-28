@@ -15,6 +15,25 @@ import { host9pImports } from "./host9p.mjs";
  * @property {boolean} [jit]  run user code with kwemu's JIT tier; needs the
  *   kernel built with it (build/9back-jit.wasm); off by default
  * @property {import("./host9p.mjs").FsServer} [fs]  the 9P file server behind #Z (an Fs9p)
+ * @property {EtherPortLike} [ether]  the node's ether port (#l0); none: no interface
+ */
+
+/**
+ * The part of an ether port (host/ether.mjs) the kernel uses.
+ * @typedef {object} EtherPortLike
+ * @property {Uint8Array} mac
+ * @property {((frame: Uint8Array) => void) | null} onframe
+ * @property {(frame: Uint8Array) => boolean} send
+ */
+
+/**
+ * @typedef {object} EtherCounters
+ * @property {number} txFrames  frames the kernel sent
+ * @property {number} txBytes
+ * @property {number} rxFrames  frames the kernel took
+ * @property {number} rxBytes
+ * @property {number} rxDropped  frames dropped because the host queue was full
+ * @property {number} rxQueueMax  longest the host queue has been
  */
 
 /**
@@ -29,7 +48,7 @@ import { host9pImports } from "./host9p.mjs";
  * @property {(bytes: Uint8Array|string) => void} input  console input
  * @property {Promise<ExitResult>} exited
  * @property {() => void} stop  stop the instance at its next suspension
- * @property {{switches: number, started: number, freed: number, idles: number, yields: number, events: Array<[string, number]>}} stats
+ * @property {{switches: number, started: number, freed: number, idles: number, yields: number, events: Array<[string, number]>, ether: EtherCounters}} stats
  * @property {WebAssembly.Memory} memory
  */
 
@@ -37,6 +56,9 @@ import { createJitHost } from "./jit.mjs";
 
 const IRQ_CONS = 1 << 0;
 const IRQ_HOST9P = 1 << 1;
+const IRQ_ETHER = 1 << 2;
+/** Received frames the host holds for the kernel; more are dropped. */
+const ETHERQ = 8192;
 const MAXEVENTS = 4096;
 /** Longest run of stack switches without returning to the host event loop, ms. */
 const YIELDMS = 20;
@@ -102,7 +124,12 @@ export async function boot(opts) {
 	/** Suspended stacks: id -> resolve */
 	const resumers = new Map();
 	let lastYield = performance.now();
-	const stats = { switches: 0, started: 0, freed: 0, idles: 0, yields: 0, events: /** @type {Array<[string, number]>} */ ([]) };
+	const ether = opts.ether ?? null;
+	/** @type {Uint8Array[]} received frames, oldest first */
+	const etherq = [];
+	let etherqHead = 0;
+	const etherStats = { txFrames: 0, txBytes: 0, rxFrames: 0, rxBytes: 0, rxDropped: 0, rxQueueMax: 0 };
+	const stats = { switches: 0, started: 0, freed: 0, idles: 0, yields: 0, events: /** @type {Array<[string, number]>} */ ([]), ether: etherStats };
 	/** @type {(id: number) => Promise<void>} */
 	let procEntry;
 
@@ -120,6 +147,8 @@ export async function boot(opts) {
 		idleTimer = null;
 		idleWake = null;
 		resumers.clear();
+		if (ether && ether.onframe === onEtherFrame) ether.onframe = null;
+		etherq.length = 0;
 		resolveExit(r);
 	}
 
@@ -130,6 +159,20 @@ export async function boot(opts) {
 
 	function irqword() {
 		return new Uint32Array(memory.buffer, irqAddr, 1);
+	}
+
+	/** A frame from the port: queue it (bounded) and raise IRQ_ETHER. @param {Uint8Array} f */
+	function onEtherFrame(f) {
+		if (result) return;
+		const n = etherq.length - etherqHead;
+		if (n >= ETHERQ) {
+			etherStats.rxDropped++;
+			return;
+		}
+		etherq.push(f);
+		if (n + 1 > etherStats.rxQueueMax) etherStats.rxQueueMax = n + 1;
+		irqword()[0] |= IRQ_ETHER;
+		wakeIdle();
 	}
 
 	function wakeIdle() {
@@ -225,6 +268,31 @@ export async function boot(opts) {
 				event("free", id);
 				resumers.delete(id);
 			},
+			host_ether_mac(p) {
+				if (!ether) return 0;
+				u8().set(ether.mac.subarray(0, 6), p >>> 0);
+				return 1;
+			},
+			host_ether_send(p, n) {
+				if (!ether || result) return;
+				etherStats.txFrames++;
+				etherStats.txBytes += n >>> 0;
+				ether.send(bytes(p, n));
+			},
+			host_ether_recv(p, n) {
+				if (etherqHead >= etherq.length) return 0;
+				const f = etherq[etherqHead];
+				etherq[etherqHead++] = undefined;
+				if (etherqHead >= etherq.length) {
+					etherq.length = 0;
+					etherqHead = 0;
+				}
+				const k = Math.min(f.length, n >>> 0);
+				u8().set(f.subarray(0, k), p >>> 0);
+				etherStats.rxFrames++;
+				etherStats.rxBytes += k;
+				return k;
+			},
 			host_conf(p, n) {
 				u8().set(confBytes.subarray(0, Math.min(n, confBytes.length)), p >>> 0);
 				return confBytes.length;
@@ -258,6 +326,7 @@ export async function boot(opts) {
 	irqAddr = ex.hostirq() >>> 0;
 	procEntry = WebAssembly.promising(ex.proc_entry);
 	const kmain = WebAssembly.promising(ex.kmain);
+	if (ether) ether.onframe = onEtherFrame;
 	queueMicrotask(() => {
 		kmain().then(() => trap(new Error("kmain returned")), trap);
 	});

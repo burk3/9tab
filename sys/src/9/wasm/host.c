@@ -36,6 +36,8 @@ hostpoll(void)
 		uartwasmintr();
 	if(b & IRQhost9p)
 		host9pintr();
+	if(b & IRQether)
+		etherwasmintr();
 	splx(s);
 }
 
