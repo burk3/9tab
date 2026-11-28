@@ -61,10 +61,10 @@ Worker to page:
 | `{t:'progress', what:'kernel', got, total}` | Kernel download progress. |
 | `{t:'kernel', jit}` | Which kernel runs: `jit` true for the JIT kernel. |
 | `{t:'cons', data, dropped}` | Console bytes (`Uint8Array`, transferred), at most 32 KiB; at most one in flight until acked. `dropped`: bytes lost before these because the page fell more than 1 MiB behind. |
-| `{t:'note', text}` | A message from the host (not the kernel), shown set apart. |
+| `{t:'note', text}` | A message from the host (not the kernel), shown set apart; it comes after all console output sent before it. A kernel's own reboot is the note `the kernel rebooted; booting again`; when the host boots the node again (its root is gone) the console line that says why is all. |
 | `{t:'stats', uptime, kernel, ether}` | Every second: uptime in ms, `kernel.stats` counters (no event log), `port.stats`. |
 | `{t:'peers', peers, me}` | The grid: `port.peers`, and this node's MAC. |
-| `{t:'net', state, mac, id}` | Ether port state: `connecting`, `open`, `closed`; `id` is the port's presence id (BroadcastChannel), which the page uses to say `bye` for the worker at `pagehide`. |
+| `{t:'net', state, mac, id}` | Ether port state: `connecting` (WebSocket: not connected; BroadcastChannel: hearing the others again after this worker was frozen), `open`, `closed`; `id` is the port's presence id (BroadcastChannel), which the page uses to say `bye` for the worker at `pagehide`. |
 | `{t:'address', ip}` | The node's IPv4 address, learnt from its own frames (`host/ipwatch.mjs`); it is also in the hello's `device.ip`, so the grid view shows it. |
 
 ## Running it

@@ -13,8 +13,12 @@
  * - a joiner whose hello name another node has already: its console says
  *   what the grid's ndb calls it instead (grid.mjs names);
  * - a joiner: no root of its own; when the first node leaves the grid its
- *   console says so, and when a first node is back it boots again
- *   (follow.mjs);
+ *   console says so, and when a first node is back it boots again; when
+ *   its own link to the grid goes and comes back its console says that,
+ *   and it carries on; when the root it booted from is gone (the first
+ *   node's kernel is a new one, or the root connection was reset) it
+ *   says so and boots again (follow.mjs);
+ * - every kernel boot draws a new `boot` id for the node's hello;
  * - a kernel reboot boots again on the same tree, nvram and port;
  * - user code runs with kwemu's JIT when the kernel has it
  *   (build/9back-jit.wasm); `chooseKernel` picks and loads the one kernel
@@ -31,7 +35,7 @@ import { boot } from './kernel.mjs';
 import { nodeConf } from './gridconf.mjs';
 import { loadRootImage, machineNvram, checkBootConf } from './rootimage.mjs';
 import { firstNode, names, macHex } from './grid.mjs';
-import { followFirst, GONE, BACK } from './follow.mjs';
+import { followFirst, watchRootReset, GONE, BACK, LOST, LINKED, NEWFIRST, RESET } from './follow.mjs';
 import { watchAddress } from './ipwatch.mjs';
 import { jitUnusable } from './jit.mjs';
 
@@ -51,11 +55,19 @@ import { jitUnusable } from './jit.mjs';
  * @property {() => Promise<WebAssembly.Module|Uint8Array|ArrayBuffer>} [interpreter]
  *   the interpreter kernel, loaded only if the JIT kernel fails to boot
  * @property {(b: Uint8Array) => void} [onConsole]
- * @property {(state: string, message?: string) => void} [onState]  booting, running, rebooting, then the end (halted, stopped, panicked, trapped)
+ * @property {(state: string, message?: string) => void} [onState]  booting, running, rebooting, then the end (halted, stopped, panicked, trapped);
+ *   rebooting's message is 'kernel' (the kernel rebooted) or 'host' (the host booted it again, after a console line saying why)
  * @property {(ip: string) => void} [onAddress]
  */
 
 const enc = new TextEncoder();
+
+/** A random id for one kernel boot (the hello's `boot`, host/follow.mjs). */
+function bootId() {
+	const b = new Uint8Array(8);
+	crypto.getRandomValues(b);
+	return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
 
 /** @param {WebAssembly.Module} m  whether the kernel links kwemu's JIT (imports module "unkernel") */
 export const isJitKernel = (m) => WebAssembly.Module.imports(m).some((i) => i.module === 'unkernel');
@@ -138,15 +150,22 @@ export async function runNode(o) {
 	let k = null;
 	let stopped = false;
 	let again = false;
-	const follow = o.role !== 'first' && o.port ? followFirst(o.port, {
+	/** the host boots the joiner again (its root is gone), saying why first */
+	const bootAgain = (line) => {
+		if (!k || again || stopped) return;
+		onConsole(enc.encode(line));
+		again = true;
+		k.stop();
+	};
+	const joiner = o.role !== 'first' && o.port;
+	const follow = joiner ? followFirst(o.port, {
 		onGone() { onConsole(enc.encode(GONE)); },
-		onBack() {
-			if (!k) return;
-			onConsole(enc.encode(BACK));
-			again = true;
-			k.stop();
-		},
+		onBack() { bootAgain(BACK); },
+		onLost() { onConsole(enc.encode(LOST)); },
+		onLinked() { onConsole(enc.encode(LINKED)); },
+		onNewFirst() { bootAgain(NEWFIRST); },
 	}) : null;
+	const rootWatch = joiner ? watchRootReset(o.port, () => bootAgain(RESET)) : null;
 	/** @type {(r: any) => void} */
 	let finish = () => {};
 	const done = new Promise((r) => (finish = r));
@@ -156,6 +175,8 @@ export async function runNode(o) {
 		let r;
 		for (;;) {
 			state('booting');
+			rootWatch?.reset();
+			o.port?.setHello?.({ boot: bootId() });
 			try {
 				k = await boot({ wasm, conf, fs, nvram, ether: o.port, jit, onConsole, onPanic: () => {} });
 			} catch (e) {
@@ -170,8 +191,9 @@ export async function runNode(o) {
 			r = await k.exited;
 			if (stopped) break;
 			if (r.reason === 'reboot' || (r.reason === 'stopped' && again)) {
+				/* 'host': the host stopped the kernel, and the console has said why */
+				state('rebooting', r.reason === 'reboot' ? 'kernel' : 'host');
 				again = false;
-				state('rebooting');
 				continue;
 			}
 			break;

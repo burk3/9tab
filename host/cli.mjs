@@ -211,7 +211,7 @@ async function gridNode() {
 			root: role === "first" ? new Uint8Array(fs.readFileSync(rootPath ?? path.join(ROOT, "build", "root.tar.gz"))) : undefined,
 			device: { platform: "Node" },
 			onConsole: (b) => process.stdout.write(tty ? tocrlf(b) : b),
-			onState: (s) => { if (s === "rebooting") process.stderr.write("\ncli: kernel reboot\n"); },
+			onState: (s, why) => { if (s === "rebooting") process.stderr.write(why === "host" ? "\ncli: booting again\n" : "\ncli: kernel reboot\n"); },
 			onAddress: (ip) => process.stderr.write(`\ncli: ${name} is ${ip}\n`),
 		});
 	} catch (e) {

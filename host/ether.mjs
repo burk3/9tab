@@ -12,10 +12,14 @@
  * transport retransmits, IP above recovers.
  *
  * `peers` is the grid view, an array of
- *   { id, mac: 'xx:xx:xx:xx:xx:xx', name, role, device, since }
+ *   { id, mac: 'xx:xx:xx:xx:xx:xx', name, role, device, boot, since }
  * including this port's own entry (find it by `mac`); `onpeers(peers)`
- * fires when it changes. `hello` ({ name, role, device }) is what this
- * node tells the others about itself.
+ * fires when it changes. `hello` ({ name, role, device, boot }) is what
+ * this node tells the others about itself (`boot`: a random id for the
+ * node's current kernel boot, '' before its first; host/node.mjs).
+ * A port that loses its link is 'connecting' before its peers list says
+ * so, and once it is 'open' again the next `onpeers` is the grid as it is
+ * now (host/follow.mjs relies on both).
  *
  * Transports and their guarantees:
  *
@@ -29,7 +33,12 @@
  *   channel, `'9back.grid.' + hub`: each port announces its hello every
  *   `presence.interval` (5 s) and when it changes, answers a newcomer's
  *   announce at once, says bye on close, and forgets a peer not heard
- *   from for `presence.expire` (15 s). `state` is 'open' until close().
+ *   from for `presence.expire` (15 s). A port whose own presence timer
+ *   runs more than `expire` late (its tab or thread was frozen) has not
+ *   heard the others either, so it forgets nobody for that: it is
+ *   'connecting', announces, and after `interval` + 1 s forgets the peers
+ *   it has not heard from since, publishes the list and is 'open' again.
+ *   Otherwise `state` is 'open' until close().
  *
  * - **WebSocket** (`openEther({ transport: 'ws', url, grid })`): one
  *   connection to the hub server's learning switch at
@@ -71,8 +80,8 @@ export const GRID_RE = /^[A-Za-z0-9_-]{1,64}$/;
  * @property {number} txCongested    frames not sent because too much was queued
  * @property {number} rxDropped      malformed or mis-sized messages received and dropped
  *
- * @typedef {{ name?: string, role?: string, device?: object }} Hello
- * @typedef {{ id: string, mac: string, name: string, role: string, device: object, since: number }} Peer
+ * @typedef {{ name?: string, role?: string, device?: object, boot?: string }} Hello
+ * @typedef {{ id: string, mac: string, name: string, role: string, device: object, boot: string, since: number }} Peer
  * @typedef {'connecting'|'open'|'closed'} PortState
  *
  * @typedef {object} EtherPort
@@ -163,7 +172,7 @@ function cleanHello(h) {
 	} catch {
 		device = {};
 	}
-	return { name: str(h?.name, 64), role: str(h?.role, 16), device };
+	return { name: str(h?.name, 64), role: str(h?.role, 16), device, boot: str(h?.boot, 32) };
 }
 
 /* open times are strictly increasing within one JS realm (ties across tabs fall back to the id) */
@@ -276,8 +285,35 @@ function openBc(hub, opts) {
 				publish();
 			}
 		};
+		let last = Date.now();
+		/** while resyncing after a freeze: when it began */
+		let resync = 0;
+		/** @type {any} */
+		let rtimer = null;
+		p._stopResync = () => { if (rtimer) clearTimeout(rtimer); rtimer = null; };
 		timer = setInterval(() => {
 			const now = Date.now();
+			const late = now - last > expire;
+			last = now;
+			if (late && !resync) {
+				/* this port was frozen, not the others: hear them again before forgetting anyone */
+				resync = now;
+				p._setState('connecting');
+				announce();
+				rtimer = setTimeout(() => {
+					rtimer = null;
+					if (closed) return;
+					for (const [k, e] of table) if (e.seen < resync) table.delete(k);
+					resync = 0;
+					last = Date.now();
+					p._setState('open');
+					p._peersKey = '';
+					publish();
+				}, interval + 1000);
+				if (p._unrefd) rtimer.unref?.();
+				return;
+			}
+			if (resync) { announce(); return; }
 			let changed = false;
 			for (const [k, e] of table) if (now - e.seen > expire) { table.delete(k); changed = true; }
 			if (changed) publish();
@@ -308,9 +344,11 @@ function openBc(hub, opts) {
 			pres.close();
 		}
 		if (timer) clearInterval(timer);
+		p._stopResync?.();
 		p._setState('closed');
 	};
 	p.unref = () => {
+		p._unrefd = true;
 		for (const c of [bc, pres]) {
 			const u = /** @type {any} */ (c)?.unref;
 			if (typeof u === 'function') u.call(c);
@@ -397,6 +435,7 @@ function openWs(opts) {
 			if (ws !== s) return;
 			ws = null;
 			if (closed) return;
+			p._setState('connecting');	/* before the empty list: that is not the grid (host/follow.mjs) */
 			p._setPeers([]);
 			schedule();
 		};
