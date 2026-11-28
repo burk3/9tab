@@ -21,6 +21,13 @@ tas(void *a)
 	return v;
 }
 
+/* libc's, for libmemdraw */
+int
+_tas(int *a)
+{
+	return tas(a);
+}
+
 int
 cmpswap(long *addr, long old, long new)
 {

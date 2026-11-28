@@ -38,6 +38,10 @@ hostpoll(void)
 		host9pintr();
 	if(b & IRQether)
 		etherwasmintr();
+	if(b & IRQinput){
+		screenmouseintr();
+		kbdwasmintr();
+	}
 	splx(s);
 }
 

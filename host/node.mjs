@@ -60,6 +60,7 @@ import { jitUnusable } from './jit.mjs';
  * @property {(b: Uint8Array) => void} [onConsole]
  * @property {(state: string, message?: string) => void} [onState]  booting, running, rebooting, then the end (halted, stopped, panicked, trapped)
  * @property {(ip: string) => void} [onAddress]
+ * @property {import('./kernel.mjs').ScreenLike} [screen]  a terminal's screen (boot({ screen })): it runs rio
  */
 
 const enc = new TextEncoder();
@@ -101,7 +102,7 @@ export async function chooseKernel(o) {
  * @param {NodeOptions} o
  */
 export async function runNode(o) {
-	const conf = o.confText ?? nodeConf({ role: o.role, name: o.name, grid: o.grid, key: o.key, conf: o.conf });
+	const conf = o.confText ?? nodeConf({ role: o.role, name: o.name, grid: o.grid, key: o.key, conf: o.conf, screen: !!o.screen });
 	const nvram = machineNvram({ key: o.key });
 	const onConsole = o.onConsole ?? (() => {});
 	const state = o.onState ?? (() => {});
@@ -170,13 +171,13 @@ export async function runNode(o) {
 		for (;;) {
 			state('booting');
 			try {
-				k = await boot({ wasm, conf, fs, nvram, ether: o.port, jit, onConsole, onPanic: () => {} });
+				k = await boot({ wasm, conf, fs, nvram, ether: o.port, screen: o.screen, jit, onConsole, onPanic: () => {} });
 			} catch (e) {
 				if (!jit || !o.interpreter) throw e;
 				onConsole(enc.encode(`9back: the JIT kernel did not start (${/** @type {Error} */ (e)?.message ?? e}); running the interpreter kernel\n`));
 				wasm = await compiled(await o.interpreter());
 				jit = false;
-				k = await boot({ wasm, conf, fs, nvram, ether: o.port, jit, onConsole, onPanic: () => {} });
+				k = await boot({ wasm, conf, fs, nvram, ether: o.port, screen: o.screen, jit, onConsole, onPanic: () => {} });
 			}
 			if (stopped) k.stop();
 			state('running');
@@ -201,6 +202,12 @@ export async function runNode(o) {
 	return {
 		/** @param {Uint8Array|string} b */
 		input(b) { k?.input(b); },
+		/** screen input (kernel.mjs): the mouse, a physical key, text as runes */
+		mouse(x, y, b) { k?.mouse(x, y, b); },
+		/** @param {string} code @param {boolean} down */
+		key(code, down) { return k?.key(code, down) ?? false; },
+		/** @param {string} t */
+		text(t) { k?.text(t); },
 		stop() {
 			stopped = true;
 			k?.stop();

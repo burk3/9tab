@@ -61,3 +61,12 @@
 + arm64/bin/ndb/**
 - arm64/bin/ndb/{dnsdebug,dnsgetip}
 + arm64/bin/aux/{listen,listen1,getflags,usage,stub,9pcon,timesync,rdwr,write,data2s,lines,acpi}
+
+# a terminal with a screen (glenda's profile starts rio when there is
+# one): rio and what its startup runs (riostart's stats and window, the
+# profile's webcookies and plumber), fonts for rio, acme and sam, and a
+# modest set of graphical programs
++ arm64/bin/{rio,stats,plumber,plumb,webcookies,winwatch}
++ arm64/bin/{acme,aux/samterm,clock,colors,lens,paint,page,png,jpg,gif,topng,vt}
++ arm64/bin/games/{catclock,mines,sudoku,life}
++ lib/font/bit/{lucidasans,pelm}/**

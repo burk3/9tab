@@ -11,6 +11,12 @@
  * the page acks it once rendered, and until then output accumulates here
  * (the oldest bytes are dropped beyond MAXPENDING and counted), so a chatty
  * kernel cannot flood the page.
+ *
+ * A terminal with a screen draws into the OffscreenCanvas its page
+ * transferred: the kernel's changed rectangles go straight to the canvas
+ * from here, with no copy to the page and no page work per rectangle, so
+ * the page's thread stays free for input. Without OffscreenCanvas the
+ * rectangles are posted to the page instead (`blit`).
  */
 
 import { openEther, macToString, parseMac } from '../host/ether.mjs';
@@ -177,6 +183,27 @@ async function fetchRoot(url) {
 	return res.body;
 }
 
+/**
+ * The node's screen (host/kernel.mjs ScreenLike) on the page's canvas.
+ * @param {{ width: number, height: number, canvas?: OffscreenCanvas }} s
+ */
+function makeScreen(s) {
+	const ctx = s.canvas ? s.canvas.getContext('2d', { alpha: false }) : null;
+	return {
+		width: s.width,
+		height: s.height,
+		/** @param {number} x @param {number} y @param {number} w @param {number} h @param {Uint8ClampedArray} rgba */
+		flush(x, y, w, h, rgba) {
+			if (ctx) ctx.putImageData(new ImageData(rgba, w, h), x, y);
+			else post({ t: 'blit', x, y, w, h, rgba: rgba.buffer }, [rgba.buffer]);
+		},
+		/** @param {{ x: number, y: number, clr: Uint8Array, set: Uint8Array }} c */
+		cursor(c) {
+			post({ t: 'cursor', x: c.x, y: c.y, clr: c.clr, set: c.set });
+		},
+	};
+}
+
 /** this node's address, learnt from its frames (host/ipwatch.mjs), kept in its hello */
 let address = null;
 /** @type {any} */
@@ -184,7 +211,8 @@ let device = {};
 
 /**
  * @param {{ role: string, name: string, grid: string, conf: string, transport: 'ws'|'bc',
- *   origin: string, hello: any, jit?: boolean, wasmUrl?: string, jitUrl?: string, rootUrl?: string, persist?: boolean }} m
+ *   origin: string, hello: any, jit?: boolean, wasmUrl?: string, jitUrl?: string, rootUrl?: string, persist?: boolean,
+ *   screen?: { width: number, height: number, canvas?: OffscreenCanvas } }} m
  */
 async function start(m) {
 	const wasmUrl = m.wasmUrl ?? new URL('../build/9back.wasm', import.meta.url).href;
@@ -228,6 +256,7 @@ async function start(m) {
 			role: /** @type {any} */ (m.role), name: m.name, grid: m.grid, key,
 			confText: m.conf, port: port ?? undefined, root, device,
 			state: persist ? new IdbStore(m.grid) : undefined,
+			screen: m.screen ? makeScreen(m.screen) : undefined,
 			onConsole,
 			onState(s) {
 				if (s === 'booting') {
@@ -297,6 +326,15 @@ onmessage = (ev) => {
 		break;
 	case 'input':
 		if (node && (typeof m.data === 'string' || m.data instanceof Uint8Array)) node.input(m.data);
+		break;
+	case 'mouse':
+		node?.mouse(m.x, m.y, m.b);
+		break;
+	case 'key':
+		node?.key(m.code, !!m.down);
+		break;
+	case 'text':
+		if (typeof m.text === 'string') node?.text(m.text);
 		break;
 	case 'ack':
 		inflight = false;
