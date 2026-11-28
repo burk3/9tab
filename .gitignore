@@ -1,1 +1,8 @@
 reference
+vendor
+build
+node_modules
+.remember
+zig-cache
+.zig-cache
+zig-out
