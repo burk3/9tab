@@ -11,17 +11,21 @@ import fs from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { Node, missing, IMAGE, PROMPT } from "./helpers/console.mjs";
 import { untar } from "../host/tar.mjs";
+import { diskFiles } from "../host/rootdisk.mjs";
+import { parseManifest } from "../host/rootfiles.mjs";
 
 /* ROOT_JIT=1: the same tests on the JIT kernel (build/9back-jit.wasm) */
 const JIT = process.env.ROOT_JIT === "1";
 const skip = missing(JIT);
 if (skip) console.log(`# skipped: ${skip}`);
 
-/** names directly in /arm64/bin of the image (what ls /bin shows from there) */
+/** names directly in /arm64/bin of the image and its manifest (what ls /bin shows from there) */
 function imageBinCount() {
 	let n = 0;
 	for (const e of untar(new Uint8Array(gunzipSync(fs.readFileSync(IMAGE)))))
 		if (/^arm64\/bin\/[^/]+$/.test(e.name)) n++;
+	const files = diskFiles(IMAGE);
+	if (files) for (const e of parseManifest(files.manifest)) if (/^\/arm64\/bin\/[^/]+$/.test(e.path)) n++;
 	return n;
 }
 

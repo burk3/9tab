@@ -5,10 +5,16 @@
  *
  *   node tools/mkseedroot.mjs [--full] [--no-overlay] [--seed seed.tar] [--proto file] [-o out.tar[.gz]]
  *
- * The default is the "shell node" set chosen by tools/root.proto
- * (its header states the rule syntax); --full takes every member. The
- * overlay root/ (files 9back adds or replaces; tools/rootsrc.mjs) is
- * applied first and always included; --no-overlay leaves it out.
+ * The image is the base set: every directory, every overlay file and the
+ * files tools/root.proto chooses (its header states the rule syntax and
+ * why each group is in). Every other file of the system root goes in the
+ * manifest beside the image (root.files.txt beside root.tar.gz,
+ * host/rootfiles.mjs), and its content, named by its hash, in rootfiles/
+ * beside it (`<2 hex>/<hash>`, each distinct content once; one already
+ * there with its length is not written again). --full puts every member
+ * in the image and writes no manifest. The overlay root/ (files 9back
+ * adds or replaces; tools/rootsrc.mjs) is applied first and always
+ * included; --no-overlay leaves it out.
  * The seed is --seed, else $SEED, else S:/src/9back/vendor/seed/9front-arm64.tar
  * (vendor/seed/9front-arm64.tar of the main checkout). Members keep
  * the seed's modes, owners and mtimes (read and written with
@@ -18,14 +24,16 @@
  * tar uncompressed is written beside it without the .gz (x.tar.gz and
  * x.tar, x.tgz and x.tar), which the hub compresses for the page
  * (web/node-worker.mjs, host/rootfetch.mjs). Prints the
- * member counts and the uncompressed and gzip sizes.
+ * member counts, the uncompressed and gzip sizes, and the manifest's.
  */
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, renameSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tar } from '../host/tar.mjs';
+import { formatManifest, manifestName, HASHLEN, CONTENTS } from '../host/rootfiles.mjs';
 import { globRe } from './mkroot.mjs';
 import { loadRootSource } from './rootsrc.mjs';
 
@@ -89,26 +97,34 @@ function chosen(rules, name, isdir) {
 }
 
 /**
- * Select members of the system root (the seed with the overlay applied):
- * those the rules choose (all with full), every overlay member, and the
- * parents of each.
+ * Select members of the system root (the seed with the overlay applied)
+ * for the base image: every directory (dirs: true), the files the rules
+ * choose (all with full), every overlay member, and the parents of each.
+ * The files left out are `rest`, in path order.
  * @param {import('./rootsrc.mjs').RootSource} src
- * @param {{ full?: boolean, rules?: Rule[] }} opts
- * @returns {{ entries: import('../host/tar.mjs').TarInput[], files: number, dirs: number, bytes: number, overlay: string[] }}
+ * @param {{ full?: boolean, rules?: Rule[], dirs?: boolean }} opts
+ * @returns {{ entries: import('../host/tar.mjs').TarInput[], files: number, dirs: number, bytes: number, overlay: string[],
+ *   rest: import('./rootsrc.mjs').SrcEntry[] }}
  */
 export function selectSeed(src, opts) {
 	const rules = opts.rules ?? parseProto(readFileSync(DEFAULT_PROTO, 'utf8'));
 	/** @type {Set<string>} */
 	const want = new Set();
+	/** @type {import('./rootsrc.mjs').SrcEntry[]} */
+	const rest = [];
 	for (const e of src.map.values()) {
 		if (e.name === '') continue;
-		if (!opts.full && !e.overlay && !chosen(rules, e.name, e.type === 'dir')) continue;
+		if (!opts.full && !e.overlay && !(opts.dirs && e.type === 'dir') && !chosen(rules, e.name, e.type === 'dir')) {
+			if (e.type === 'file') rest.push(e);
+			continue;
+		}
 		want.add(e.name);
 		/* implied parents */
 		for (let p = e.name; (p = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '') !== '';)
 			want.add(p);
 	}
-	const res = { entries: /** @type {import('../host/tar.mjs').TarInput[]} */ ([]), files: 0, dirs: 0, bytes: 0, overlay: src.overlaid };
+	rest.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+	const res = { entries: /** @type {import('../host/tar.mjs').TarInput[]} */ ([]), files: 0, dirs: 0, bytes: 0, overlay: src.overlaid, rest };
 	/** @type {Set<string>} */
 	const emitted = new Set();
 	/** @param {string} name */
@@ -138,16 +154,57 @@ export function gzip9(img) {
 	return gz;
 }
 
+/** @param {Uint8Array} b  the content's name: the first HASHLEN hex digits of its SHA-256 */
+export const contentHash = (b) => createHash('sha256').update(b).digest('hex').slice(0, HASHLEN);
+
 /**
- * The root image as a tar.
- * @param {{ seed?: string, full?: boolean, proto?: string, overlay?: string|null }} [opts]
- *   overlay: the overlay directory (default root/), null for none
+ * The root image as a tar: the base image and the manifest of the rest
+ * (or, with full, every member in the tar and no manifest).
+ * @param {{ seed?: string, full?: boolean, proto?: string, rules?: Rule[], overlay?: string|null }} [opts]
+ *   overlay: the overlay directory (default root/), null for none; rules: instead of the proto file's
  */
 export function mkseedroot(opts = {}) {
 	const { src, skipped } = loadRootSource({ seed: seedPath(opts.seed), overlay: opts.overlay });
-	const rules = opts.full ? [] : parseProto(readFileSync(opts.proto ?? DEFAULT_PROTO, 'utf8'));
-	const sel = selectSeed(src, { full: opts.full, rules });
-	return { ...sel, skipped, tar: tar(sel.entries) };
+	const rules = opts.full ? [] : opts.rules ?? parseProto(readFileSync(opts.proto ?? DEFAULT_PROTO, 'utf8'));
+	const sel = selectSeed(src, { full: opts.full, rules, dirs: true });
+	/** @type {(import('../host/rootimage.mjs').ManifestEntry & { data: Uint8Array })[]} */
+	const files = sel.rest.map((e) => {
+		const data = /** @type {Uint8Array} */ (e.data);
+		return { path: '/' + e.name, hash: contentHash(data), length: data.length, mode: e.mode, mtime: e.mtime, uid: e.uid, gid: e.gid, data };
+	});
+	return { ...sel, skipped, tar: tar(sel.entries), lazy: files, manifest: opts.full ? null : formatManifest(files) };
+}
+
+/**
+ * Write the contents of manifest files into a content directory
+ * (`<dir>/<hash[0:2]>/<hash>`), each distinct one once; a content already
+ * there with its length is not written again (a content's name is its
+ * hash). Each is written to a temporary name and renamed.
+ * @param {string} dir
+ * @param {{ hash: string, data: Uint8Array }[]} files
+ * @returns {{ written: number, kept: number, distinct: number, bytes: number }}
+ */
+export function writeContents(dir, files) {
+	const res = { written: 0, kept: 0, distinct: 0, bytes: 0 };
+	/** @type {Set<string>} */
+	const seen = new Set();
+	for (const f of files) {
+		if (seen.has(f.hash)) continue;
+		seen.add(f.hash);
+		res.distinct++;
+		res.bytes += f.data.length;
+		const sub = join(dir, f.hash.slice(0, 2));
+		const p = join(sub, f.hash);
+		let st = null;
+		try { st = statSync(p); } catch { /* not there */ }
+		if (st && st.isFile() && st.size === f.data.length) { res.kept++; continue; }
+		mkdirSync(sub, { recursive: true });
+		const tmp = `${p}.tmp${process.pid}`;
+		writeFileSync(tmp, f.data);
+		renameSync(tmp, p);
+		res.written++;
+	}
+	return res;
 }
 
 const MiB = (n) => `${(n / 1048576).toFixed(1)} MiB`;
@@ -189,9 +246,19 @@ function main(argv) {
 			outs.push(plain);
 		}
 	} else writeFileSync(out, r.tar);
-	process.stdout.write(`mkseedroot: ${opts.full ? 'full' : 'shell node'} root: ${r.files} files, ${r.dirs} directories, ` +
+	let more = '';
+	if (r.manifest !== null) {
+		/* the manifest of the rest beside the image, their contents in rootfiles/ beside it */
+		const man = join(dirname(resolve(out)), manifestName(out.replace(/^.*[\\/]/, '')));
+		writeFileSync(man, r.manifest);
+		const c = writeContents(join(dirname(resolve(out)), CONTENTS), r.lazy);
+		const mb = Buffer.byteLength(r.manifest);
+		more = `\nmkseedroot: manifest ${man}: ${r.lazy.length} files on first use, ${MiB(c.bytes)} in ${c.distinct} contents ` +
+			`(${c.written} written, ${c.kept} there already); manifest ${mb} bytes, gzip ${gzip9(Buffer.from(r.manifest)).length}`;
+	}
+	process.stdout.write(`mkseedroot: ${opts.full ? 'full' : 'base'} root: ${r.files} files, ${r.dirs} directories, ` +
 		`${MiB(r.bytes)} of file data; tar ${r.tar.length} bytes (${MiB(r.tar.length)}), gzip ${gz.length} bytes (${MiB(gz.length)}) -> ${outs.join(', ')}` +
-		`${r.overlay.length ? `; overlay: ${r.overlay.length} files` : ''}${r.skipped.length ? `; skipped ${r.skipped.length} links/specials` : ''} (${((Date.now() - t0) / 1000).toFixed(1)} s)\n`);
+		`${r.overlay.length ? `; overlay: ${r.overlay.length} files` : ''}${r.skipped.length ? `; skipped ${r.skipped.length} links/specials` : ''}${more} (${((Date.now() - t0) / 1000).toFixed(1)} s)\n`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

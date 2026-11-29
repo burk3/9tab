@@ -31,7 +31,7 @@ something it states, change the statement in the same piece of work.
 | `root/` | The root image overlay: files 9back adds to or replaces in the seed, at their root paths (see "Building and running"). |
 | `test/` | Tests, `node --test`. `test/guest/`: arm64 test programs (C), their binaries in `bin/` (built in the 9front VM by `test/guest/build.mjs`, with each one's output on real 9front as `bin/NAME.9front`). |
 | `vendor/` | Gitignored: downloaded toolchains, the 9front arm64 userland seed, anything fetched. |
-| `build/` | Gitignored: all build outputs (`build/9back.wasm`, `build/9back-jit.wasm`, root images `build/root.tar.gz` and `build/root.tar`, `build/seedfs/`: files extracted from the seed by `tools/seedget.mjs`). |
+| `build/` | Gitignored: all build outputs (`build/9back.wasm`, `build/9back-jit.wasm`, the base root image `build/root.tar.gz` and `build/root.tar`, its manifest `build/root.files.txt` and the contents it names, `build/rootfiles/<2 hex>/<hash>`, `build/seedfs/`: files extracted from the seed by `tools/seedget.mjs`). |
 
 ## Architecture decisions (fixed; do not relitigate, raise problems instead)
 
@@ -80,7 +80,9 @@ something it states, change the statement in the same piece of work.
    polls it); the kernel dispatches them at slice ends and in idle. Idle is
    a suspending import with a timeout.
 10. **Root file system**: served by the host over 9P2000 through a kernel
-    channel device, from an in-memory tree loaded from a root image. The
+    channel device, from an in-memory tree loaded from a root image whose
+    manifest lists the rest of the system's files, fetched over plain
+    HTTP from the site on first use (see "Root files on first use"). The
     kernel's own `#/` carries only what is needed to mount it. A grid's
     first node keeps its tree: the host saves the tree's difference from
     the image in a state store and applies it on top of the image at the
@@ -198,8 +200,11 @@ something it states, change the statement in the same piece of work.
   refused while the grid runs). Opening a first node's URL again resumes
   it too. One first node per grid per browser: the page holds the Web
   Lock `9back.first.<grid>`, and a second tab says the grid is already
-  running instead of booting. The first node's page can export the whole
-  tree as a `.tar.gz`.
+  running instead of booting. The first node's page can export the
+  grid's own files (everything in the tree that differs from the image
+  and its manifest: `ownFiles` in `host/rootstate.mjs`) as a `.tar.gz`;
+  the system's own files are not in it, and nothing unchanged is fetched
+  for it.
 - **Failure**: a joiner whose key is wrong prints tlsclient's
   `auth_proxy ... bad key` three times, then `bootrc: tls boot failed 3
   times; powering off` and halts. A joiner's host follows the first
@@ -263,8 +268,15 @@ something it states, change the statement in the same piece of work.
   best pass). The brotli window is 22 bits up to 4 MiB, then the
   file's size, at most 24 (`brWindow`). The passes run on zlib's thread
   pool, so the event loop (the switch) never waits for them; a file's
-  bytes are held only while a pass uses them. A Range request gets a
-  range of the unencoded file. Chrome and Firefox offer brotli only to
+  bytes are held only while a pass uses them. The encodings kept are
+  bounded (`maxCache`, 256 MiB): beyond it the least recently used
+  files' are dropped and made again when asked for. A Range request gets
+  a range of the unencoded file. The root's contents
+  (`build/rootfiles/`, `CONTENT_PREFIX`) are compressible whatever their
+  names (a fast brotli pass first for all but those under 16 KiB), are
+  never prepared at start-up, and are `Cache-Control: public,
+  max-age=31536000, immutable` (a name is its content's hash), 304s
+  included. Chrome and Firefox offer brotli only to
   secure origins (https, localhost), so a phone on `http://<lan-ip>`
   gets gzip.
   The node worker hands the kernel's own fetch Response to
@@ -282,7 +294,10 @@ something it states, change the statement in the same piece of work.
   tree, and the persistent state over it, does not depend on which one
   was loaded. Progress (`progress`, `what` `kernel` or `root`) counts
   decoded bytes against `X-Decoded-Length`, else an unencoded
-  `Content-Length`.
+  `Content-Length`. The image's manifest, `build/root.files.txt`, is
+  fetched at the same time as the image (`fetchManifest`), and the
+  files it lists one by one on first use (see "Root files on first
+  use").
 - **Hub protocol** (`GET /ether/<grid>`, WebSocket): a binary message is
   one ethernet frame (14..1514 bytes), switched by destination MAC, flooded
   when unknown, broadcast or multicast, never echoed to its sender. A text
@@ -471,6 +486,17 @@ gets one line, `9back: the grid's files are not being saved (<why>);
 they live in this node's memory only`; flushes are retried every 30 s
 and a success says `... being saved again`.
 
+The image includes its manifest's files (below): they are the image's
+too. Loading one (on first use) is no change and writes no record, nor
+does dropping it again under the budget; a manifest file whose content
+and attributes are the image's has no record without being loaded (the
+snapshot knows its source). Changing one (its content or its
+attributes) saves it whole, so it is loaded for the flush (held while it
+is; one that cannot be fetched now stays marked and is retried with the
+store's retries); removing one leaves a tombstone. A path without a
+record shows the image's current version, so a rebuilt image (a new
+hash in its manifest) shows through.
+
 The storage interface, `StateStore`:
 
 | Method | Does |
@@ -488,13 +514,69 @@ new base batch when the batches hold over twice the live data; plus
 (`web/stateidb.mjs`, window and Worker: database `9back`, stores `grids`
 and `files` keyed `[grid, path]`; a commit is one transaction).
 
+## Root files on first use
+
+The root holds the whole system root (the seed with the overlay applied,
+`tools/rootsrc.mjs`), but a first node downloads only the base image up
+front, `build/root.tar.gz` (or `build/root.tar`, above): every directory,
+every file of the overlay `root/`, and the files `tools/root.proto`
+chooses: what a boot to a prompt opens on a first node, a `cpu` joiner
+and a `term` joiner with a screen into rio (measured by `node
+tools/rootuse.mjs`: it boots the three on a root whose files are all
+fetched on first use and lists what they open; with `--proto
+tools/root.proto` the list is empty, and `test/rootboot.test.mjs`
+checks that the three boots fetch nothing), plus what must work when the
+site is unreachable after boot (rc and the ordinary shell tools, the
+network and auth programs, the listeners and their services, rcpu, rio's
+pieces). Every other file is in the manifest beside the image,
+`build/root.files.txt` (`host/rootfiles.mjs`): a line `9back root files
+1`, then per file `<hash> <length> <mode> <mtime> <uid> <gid> <path>`
+(mode octal, path the rest of the line), sorted by path; `hash` is the
+first 24 hex digits of the content's SHA-256 and the content is
+`build/rootfiles/<hash[0:2]>/<hash>`, once per distinct content.
+`tools/mkseedroot.mjs` writes all three, the contents incrementally (one
+already there with its length is not written again); the base image
+with its manifest is exactly the tree `--full` gives
+(`test/rootfiles.test.mjs` compares them path by path).
+
+A manifest file is a lazy file of the tree (`host/rootfs.mjs`, `refetch`:
+its length and attributes are there at once, so stat and directory reads
+load nothing; `addManifest` in `host/rootimage.mjs`) whose source, on
+first open or read, is `siteFiles` (`host/rootfetch.mjs`) in the page:
+it fetches the content by its hash from the site (relative to the
+manifest), checks its length, and its SHA-256 where `crypto.subtle`
+exists (not outside a secure context, e.g. `http://<lan-ip>`: length
+only), and fails when nothing comes for `IDLEMS` (30 s). Files with one
+content share a request. A failure is the opening program's error
+(`cannot fetch it from the site: <why>`), the file stays lazy so the
+next access tries again, and the console gets one line the first time,
+`9back: cannot fetch <path> from the site (<why>)`, and one when a fetch
+works again, `9back: files are fetched from the site again`. A site with
+no manifest (an older build, a bare static host) boots on the base
+image with one line: `9back: the site has no list of the root's other
+files (build/root.files.txt); only the base system is here, the rest of
+the 9front system is not available`. The CLI and the tests read the
+contents from `build/rootfiles/` beside the image instead
+(`host/rootdisk.mjs`, Node only: `diskFiles`, `loadRootImageFile`;
+`host/cli.mjs --root` and a `--hub` first node find the manifest beside
+the image by themselves), with the same checks.
+
+Fetched contents live in the tab, within a budget: `LAZY_BUDGET`
+(64 MiB, `host/rootfs.mjs`) of loaded manifest contents; beyond it the
+least recently used that no fid has open (`Node.opens`; a connection
+that closes clunks its fids) go back to lazy, to be fetched again (the
+browser's HTTP cache has them). A manifest file that is written,
+truncated or replaced is the grid's own from then on and is never
+dropped.
+
 ## Building and running
 
 ```sh
 node tools/build.mjs            # everything that is stale -> build/9back.wasm, build/9back-jit.wasm
 node host/cli.mjs [--jit]       # boot it under Node (Ctrl-] quits); --hub mode: JIT unless --no-jit
-node tools/mkseedroot.mjs       # root image from the seed (tools/root.proto; --full) -> build/root.tar.gz and the same tar plain, build/root.tar (for the hub to compress)
-node host/cli.mjs --root build/root.tar.gz   # boot the stock way onto that tree (behind #Z) [--service cpu] [--key k] [--state dir]
+node tools/mkseedroot.mjs       # base root image from the seed (tools/root.proto) -> build/root.tar.gz and the same tar plain, build/root.tar (for the hub to compress), the manifest of the rest build/root.files.txt and its contents build/rootfiles/; --full: everything in one image, no manifest
+node tools/rootuse.mjs          # which files the three kinds of boot open (the base set); --proto tools/root.proto: must be none
+node host/cli.mjs --root build/root.tar.gz   # boot the stock way onto that tree and its manifest (behind #Z) [--service cpu] [--key k] [--state dir]
 node tools/mkarm64.mjs          # rebuild the checked-in arm64 binaries in the 9front VM (QEMU)
 node --test test/               # tests
 ```

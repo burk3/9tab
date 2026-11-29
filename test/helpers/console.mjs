@@ -12,7 +12,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { boot } from "../../host/kernel.mjs";
-import { loadRootImage, machineNvram, bootConf } from "../../host/rootimage.mjs";
+import { machineNvram, bootConf } from "../../host/rootimage.mjs";
+import { loadRootImageFile } from "../../host/rootdisk.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const WASM = path.join(ROOT, "build", "9back.wasm");
@@ -49,7 +50,7 @@ export class Node {
 	async start() {
 		const o = this.o;
 		const t0 = performance.now();
-		const img = o.root ?? (o.image === false ? null : await loadRootImage(new Uint8Array(fs.readFileSync(IMAGE))));
+		const img = o.root ?? (o.image === false ? null : await loadRootImageFile(IMAGE));
 		this.tree = img?.tree;
 		this.fs = img?.fs;
 		if (o.tree && img) o.tree(img.tree);

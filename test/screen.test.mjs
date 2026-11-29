@@ -15,7 +15,8 @@ import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { boot } from "../host/kernel.mjs";
-import { loadRootImage, bootConf, machineNvram } from "../host/rootimage.mjs";
+import { bootConf, machineNvram } from "../host/rootimage.mjs";
+import { loadRootImageFile } from "../host/rootdisk.mjs";
 import { typeScancodes, scancodes, cursorImage, fitScreen, SCANCODES, KeyMapper } from "../host/screen.mjs";
 import { Node, missing, IMAGE, WASM, WASMJIT } from "./helpers/console.mjs";
 import { createLoopHub } from "../host/ether.mjs";
@@ -99,7 +100,7 @@ class ScreenNode {
 
 	async start() {
 		const o = this.o;
-		const img = o.image === false ? null : await loadRootImage(new Uint8Array(fs.readFileSync(IMAGE)));
+		const img = o.image === false ? null : await loadRootImageFile(IMAGE);
 		this.tree = img?.tree;
 		this.t0 = performance.now();
 		this.k = await boot({

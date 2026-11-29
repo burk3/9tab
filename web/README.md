@@ -62,8 +62,11 @@ front door boots it again on the same grid id, key, name and MAC: the
 join link and QR code still work, and joiners boot again onto the same
 files and addresses. Only one tab of a browser runs a grid's first node
 (the Web Lock `9back.first.<grid>`); another one says the grid is already
-running. The node view's "files" panel exports the whole tree as a
-`.tar.gz`. When IndexedDB is unavailable or full, the node runs in
+running. The node view's "files" panel exports the grid's own files (all
+that differ from the root image and its manifest, AGENTS.md "Persistent
+root") as a `.tar.gz`: not the 9front system itself, and nothing is
+fetched from the site for it but a changed file that was never read.
+When IndexedDB is unavailable or full, the node runs in
 memory and its console says once that the files are not being saved.
 
 ## Worker messages
@@ -72,7 +75,7 @@ Page to worker:
 
 | Message | Meaning |
 | --- | --- |
-| `{t:'start', role, name, grid, conf, transport:'ws'\|'bc', origin, jit, persist, hello:{name,role,device}, wasmUrl?, jitUrl?, rootUrl?}` | Run the node once (`host/node.mjs`). `persist` (a first node): keep its tree in IndexedDB and take its MAC from the grid's saved record. `conf` is the full boot configuration text (`nodeConf`, which carries the join key). `jit` (false for `#jit=0`): fetch and run the JIT kernel (`jitUrl`, default `build/9back-jit.wasm`) if this worker can run the JIT, else the interpreter kernel (`wasmUrl`, default `build/9back.wasm`); only the kernel that runs is fetched (`chooseKernel`), and a fallback is one `note`. A first node's root image is `rootUrl` when given, else the cheaper of `build/root.tar` and `build/root.tar.gz` (`fetchRootImage` in `host/rootfetch.mjs`). |
+| `{t:'start', role, name, grid, conf, transport:'ws'\|'bc', origin, jit, persist, hello:{name,role,device}, wasmUrl?, jitUrl?, rootUrl?}` | Run the node once (`host/node.mjs`). `persist` (a first node): keep its tree in IndexedDB and take its MAC from the grid's saved record. `conf` is the full boot configuration text (`nodeConf`, which carries the join key). `jit` (false for `#jit=0`): fetch and run the JIT kernel (`jitUrl`, default `build/9back-jit.wasm`) if this worker can run the JIT, else the interpreter kernel (`wasmUrl`, default `build/9back.wasm`); only the kernel that runs is fetched (`chooseKernel`), and a fallback is one `note`. A first node's root image is `rootUrl` when given, else the cheaper of `build/root.tar` and `build/root.tar.gz` (`fetchRootImage` in `host/rootfetch.mjs`); its manifest, `root.files.txt` beside it, is fetched at the same time, and the files it lists from `rootfiles/` beside it on first use (AGENTS.md "Root files on first use"). |
 | `{t:'input', data}` | Console input, a string or `Uint8Array`. |
 | `start`'s `screen: {width, height, canvas?}` | A terminal's screen: its size, and the page canvas's `OffscreenCanvas` (transferred), which the worker draws the kernel's changed rectangles into; without one the worker posts `blit`s. |
 | `{t:'mouse', x, y, b}` | The mouse, absolute, in screen pixels; `b`: Plan 9 buttons (1, 2, 4; 8, 16 the wheel). |
@@ -82,7 +85,7 @@ Page to worker:
 | `{t:'hello', hello}` | Update what this node tells the grid (`port.setHello`). |
 | `{t:'visible'}` | The page became visible: reconnect the hub socket now. |
 | `{t:'flush'}` | The page was hidden: save the first node's changes now. |
-| `{t:'export'}` | Send the first node's whole tree as a `.tar.gz` (`export` back). |
+| `{t:'export'}` | Send the grid's own files (what differs from the root image: `ownFiles`) as a `.tar.gz` (`export` back). |
 | `{t:'close'}` | The page is going away: save the first node's changes, close the port (sends `bye`), stop the kernel. On BroadcastChannel the page also posts the `bye` itself. |
 
 Worker to page:
@@ -100,7 +103,7 @@ Worker to page:
 | `{t:'stats', uptime, kernel, ether}` | Every second: uptime in ms, `kernel.stats` counters (no event log), `port.stats`. |
 | `{t:'peers', peers, me}` | The grid: `port.peers`, and this node's MAC. |
 | `{t:'net', state, mac, id}` | Ether port state: `connecting` (WebSocket: not connected; BroadcastChannel: hearing the others again after this worker was frozen), `open`, `closed`; `id` is the port's presence id (BroadcastChannel), which the page uses to say `bye` for the worker at `pagehide`. |
-| `{t:'export', data}` or `{t:'export', error}` | The tree as a `.tar.gz` (`Uint8Array`, transferred), or why not. |
+| `{t:'export', data, files, bytes, gone}` or `{t:'export', error}` | The grid's own files as a `.tar.gz` (`Uint8Array`, transferred; `files` and `bytes` in it, `gone`: the image's paths removed, which a tar cannot hold), or why not. |
 | `{t:'address', ip}` | The node's IPv4 address, learnt from its own frames (`host/ipwatch.mjs`); it is also in the hello's `device.ip`, so the grid view shows it. |
 
 ## Running it
@@ -118,7 +121,11 @@ WebSocket to its switch, and the grid panel comes from the hub's peers
 list. On any plain static file server (serve the repository root and open
 `/web/`), there is no hub: the page notices (`/api/grid/<id>` does not
 answer JSON), nodes use `BroadcastChannel`, and only tabs of the same
-browser can join; the join link then points at `join.html`.
+browser can join; the join link then points at `join.html`. The root's
+files beyond the base image are plain files there too
+(`build/root.files.txt`, `build/rootfiles/`); a host without them boots
+the base system, and the first node's console says the rest is not
+available.
 
 The screen wake lock needs a secure context (https or localhost); without
 one the node runs anyway and the screen may sleep.

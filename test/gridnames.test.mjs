@@ -13,6 +13,7 @@ import fs from "node:fs";
 import { Node, missing, PROMPT, IMAGE, WASM, WASMJIT } from "./helpers/console.mjs";
 import { createLoopHub } from "../host/ether.mjs";
 import { runNode } from "../host/node.mjs";
+import { diskFiles } from "../host/rootdisk.mjs";
 
 const JIT = process.env.GRID_JIT !== "0";
 const skip = missing(JIT);
@@ -35,7 +36,7 @@ class GridNode extends Node {
 		const r = this.r;
 		this.node = await runNode({
 			wasm: r.wasm, jit: JIT, role: r.role, name: r.name, grid: G, key: KEY, port: r.port,
-			root: r.role === "first" ? new Uint8Array(fs.readFileSync(IMAGE)) : undefined,
+			root: r.role === "first" ? new Uint8Array(fs.readFileSync(IMAGE)) : undefined, rootFiles: r.role === "first" ? diskFiles(IMAGE) ?? undefined : undefined,
 			onConsole: (b) => {
 				this.text += this.dec.decode(b, { stream: true }).replaceAll("\r\n", "\n");
 				for (const w of this.waiters.splice(0)) w();

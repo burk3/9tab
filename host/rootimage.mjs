@@ -3,11 +3,17 @@
  * A node's root file system and machine key, the same for the Node CLI
  * (host/cli.mjs) and the browser's node worker (web/node-worker.mjs):
  *
- * - `loadRootImage(tar)`: a root image (build/root.tar.gz, gzip or not)
- *   into an in-memory Tree served by an Fs9p whose group membership comes
- *   from the image's own /adm/users, as a Plan 9 file server takes it
- *   from its users file. Attaches act as the user the kernel names (the
- *   host owner), with permission checks on: no permissive mode.
+ * - `loadRootImage(tar, { files })`: a root image (build/root.tar.gz, gzip
+ *   or not) into an in-memory Tree served by an Fs9p whose group
+ *   membership comes from the image's own /adm/users, as a Plan 9 file
+ *   server takes it from its users file. Attaches act as the user the
+ *   kernel names (the host owner), with permission checks on: no
+ *   permissive mode. `files`: the image's manifest (build/root.files.txt,
+ *   host/rootfiles.mjs), whose files are added as lazy files (refetchable,
+ *   with their length and attributes, `addManifest`) whose content
+ *   `files.load(entry)` gives on first use: from the site
+ *   (host/rootfetch.mjs siteFiles) or a directory (host/rootdisk.mjs,
+ *   Node only).
  * - `machineNvram(...)`: the nvram record (sizeof(Nvrsafe), 128 bytes on
  *   arm64) that `factotum -S` reads from `#Z/nvram`, derived by
  *   host/authkeys.mjs's gridSecrets, the one derivation (no crypto here).
@@ -23,6 +29,7 @@ import { Fs9p } from './fs9p.mjs';
 import { Tree, loadTar } from './rootfs.mjs';
 import { gunzipMaybe } from './tar.mjs';
 import { gridSecrets } from './authkeys.mjs';
+import { parseManifest } from './rootfiles.mjs';
 
 /** The authentication domain of 9back machines (nvram authdom). */
 export const AUTHDOM = '9back';
@@ -48,19 +55,56 @@ export function parseUsers(text) {
 	return groups;
 }
 
+export { MANIFEST, CONTENTS, HASHLEN, manifestName, contentPath, formatManifest, parseManifest, checkContent } from './rootfiles.mjs';
+
+/** @typedef {import('./rootfiles.mjs').ManifestEntry} ManifestEntry */
+/** @typedef {import('./rootfiles.mjs').RootFiles} RootFiles */
+/**
+ * Add a manifest's files to a tree loaded from its image: lazy,
+ * refetchable, with their attributes. Directories keep their times
+ * (creating the entries does not touch them).
+ * @param {Tree} tree
+ * @param {ManifestEntry[]} entries
+ * @param {(e: ManifestEntry) => Uint8Array | Promise<Uint8Array>} load
+ * @returns {number} files added
+ */
+export function addManifest(tree, entries, load) {
+	/** @type {Map<import('./rootfs.mjs').Node, [number, number, string, number]>} */
+	const dirs = new Map();
+	let k = 0;
+	for (const e of entries) {
+		const slash = e.path.lastIndexOf('/');
+		const dir = tree.walk(e.path.slice(0, slash) || '/');
+		if (dir && dir.isDir && !dirs.has(dir)) dirs.set(dir, [dir.mtime, dir.atime, dir.muid, dir.vers]);
+		const n = tree.walk(e.path);
+		if (n && n.isDir) continue;
+		tree.writeFile(e.path, () => load(e), { mode: e.mode, uid: e.uid, gid: e.gid, mtime: e.mtime, length: e.length, refetch: true });
+		k++;
+	}
+	for (const [d, [m, a, u, v]] of dirs) {
+		d.mtime = m;
+		d.atime = a;
+		d.muid = u;
+		d.vers = v;
+	}
+	return k;
+}
+
 /**
  * Load a root image.
  * @param {Uint8Array | ReadableStream<Uint8Array>} image  tar or tar.gz
- * @returns {Promise<{ tree: Tree, fs: Fs9p, files: number, dirs: number, groups: Map<string, string[]> }>}
+ * @param {{ files?: RootFiles, budget?: number }} [o]  files: the image's manifest and how to load its contents
+ * @returns {Promise<{ tree: Tree, fs: Fs9p, files: number, dirs: number, lazy: number, groups: Map<string, string[]> }>}
  */
-export async function loadRootImage(image) {
+export async function loadRootImage(image, o = {}) {
 	const bytes = await gunzipMaybe(image);
-	const tree = new Tree({ uid: 'sys', gid: 'sys' });
+	const tree = new Tree({ uid: 'sys', gid: 'sys', budget: o.budget });
 	const r = loadTar(tree, bytes);
+	const lazy = o.files ? addManifest(tree, parseManifest(o.files.manifest), o.files.load) : 0;
 	const users = tree.walk('/adm/users');
 	let groups = new Map();
 	if (users && !users.isDir) groups = parseUsers(new TextDecoder().decode(await tree.readFile('/adm/users')));
-	return { tree, fs: new Fs9p(tree, { groups }), files: r.files, dirs: r.dirs, groups };
+	return { tree, fs: new Fs9p(tree, { groups }), files: r.files, dirs: r.dirs, lazy, groups };
 }
 
 /**

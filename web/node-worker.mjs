@@ -22,7 +22,7 @@
 import { openEther, macToString, parseMac } from '../host/ether.mjs';
 import { IdbStore, getGrid } from './stateidb.mjs';
 import { jitUnusable } from '../host/jit.mjs';
-import { fetchRootImage, decodedLength } from '../host/rootfetch.mjs';
+import { fetchRootImage, decodedLength, fetchManifest, siteFiles } from '../host/rootfetch.mjs';
 
 const MAXPENDING = 1 << 20;	/* console bytes kept while the page is busy */
 const MAXMSG = 32 << 10;	/* console bytes per message */
@@ -272,21 +272,31 @@ async function start(m) {
 		 */
 		const rootP = m.role === 'first' ? fetchRoot(rootUrl) : Promise.resolve(undefined);
 		rootP.catch(() => {});
+		/* the manifest of the root's other files, beside the image; their contents come on first use */
+		const filesBase = new URL('.', rootUrl ?? new URL('../build/', import.meta.url).href).href;
+		const manifestP = m.role === 'first' ? fetchManifest(filesBase) : Promise.resolve(undefined);
 		const early = m.jit !== false && !jitUnusable();
 		const earlyP = loadKernel(early ? jitUrl : wasmUrl);
 		earlyP.catch(() => {});
 		const { runNode, chooseKernel } = await import('../host/node.mjs');
-		const [kernel, root] = await Promise.all([
+		const [kernel, root, man] = await Promise.all([
 			chooseKernel({ jit: m.jit !== false, load: (jit) => (jit === early ? earlyP : loadKernel(jit ? jitUrl : wasmUrl)), log: note }),
 			rootP,
+			manifestP,
 		]);
+		/** @type {any} */
+		let rootFiles;
+		if (man && 'manifest' in man) {
+			const site = siteFiles(filesBase, { onLine: (l) => onConsole(new TextEncoder().encode(`\n${l}\n`)) });
+			rootFiles = { manifest: man.manifest, load: site.load };
+		} else rootFiles = man;
 		post({ t: 'kernel', jit: kernel.jit });
 		const key = /^gridkey=(\S+)$/m.exec(m.conf)?.[1];
 		if (!key) throw new Error('no join key in the boot configuration');
 		node = await runNode({
 			wasm: kernel.wasm, jit: kernel.jit, interpreter: () => loadKernel(wasmUrl),
 			role: /** @type {any} */ (m.role), name: m.name, grid: m.grid, key,
-			confText: m.conf, port: port ?? undefined, root, device,
+			confText: m.conf, port: port ?? undefined, root, rootFiles, device,
 			state: persist ? new IdbStore(m.grid) : undefined,
 			screen: m.screen ? makeScreen(m.screen) : undefined,
 			onConsole,
@@ -323,27 +333,19 @@ async function start(m) {
 	}
 }
 
-/** The first node's whole tree as a .tar.gz, to the page (`export`). */
+/**
+ * The grid's own files (everything in the first node's tree that differs
+ * from the root image: host/rootstate.mjs ownFiles) as a .tar.gz, to the
+ * page (`export`). The image's files are not in it, so nothing is fetched
+ * from the site for it but a changed file of the manifest's that is not
+ * loaded.
+ */
 async function exportTree() {
-	const tree = node?.tree;
-	if (!tree) throw new Error('this node has no tree of its own');
+	if (!node?.tree) throw new Error('this node has no tree of its own');
 	const { tar } = await import('../host/tar.mjs');
-	/** @type {any[]} */
-	const entries = [];
-	/** @param {any} n @param {string} p */
-	const walk = async (n, p) => {
-		for (const c of n.children.values()) {
-			const q = p + c.name;
-			const a = { name: q, mode: c.mode & 0o777, uid: c.uid, gid: c.gid, mtime: c.mtime };
-			if (c.isDir) {
-				entries.push({ ...a, type: 'dir' });
-				await walk(c, q + '/');
-			} else entries.push({ ...a, type: 'file', data: await tree.readFile('/' + q) });
-		}
-	};
-	await walk(tree.root, '');
-	const gz = await new Response(new Blob([tar(entries)]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
-	post({ t: 'export', data: new Uint8Array(gz) }, [gz]);
+	const own = await node.ownFiles();
+	const gz = await new Response(new Blob([tar(own.entries)]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+	post({ t: 'export', data: new Uint8Array(gz), files: own.files, bytes: own.bytes, gone: own.gone.length }, [gz]);
 }
 
 let started = false;
