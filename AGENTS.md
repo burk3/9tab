@@ -695,7 +695,14 @@ re-read every 1.5 s (while it is local only, `-l` or its menu, it
 starts no worker on another node and leaves those running unused); a worker that dies or stalls is dropped and its
 tiles go back on the queue; a worker computes below normal priority
 and sends its tiles' counts packed, the replies waiting written at once;
-protocol in the source), glenda's
+protocol in the source), `/rc/bin/chat` (`chat [name]`, any node's
+shell: each line typed, at most 1000 characters, is one write of
+`name: text`, `$sysname` by default, to `/usr/glenda/lib/chat` on the
+shared root, made append-only (DMAPPEND) on first use; it shows the
+file's last 20 lines, then what the others append, reading the file
+again once a second on one open descriptor, with copies of cat and
+sleep in a ramfs of its own; its own lines are not shown again; end of
+input or Delete ends it and its follower), glenda's
 profile (rio when there is a screen, `#i` and `#m`; else it stays on the
 console; the prompt is `$sysname% `, on a terminal and in an rcpu
 session alike, with a function of that name so a pasted prompt line runs)
