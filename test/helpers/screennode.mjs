@@ -103,7 +103,8 @@ export class FakeScreen {
 /** A node with a screen: the uart is still its log. */
 export class ScreenNode {
 	/**
-	 * @param {{ width?: number, height?: number, conf?: string, image?: boolean, ether?: any, nvram?: Uint8Array, wait?: boolean, jit?: boolean }} o
+	 * @param {{ width?: number, height?: number, conf?: string, image?: boolean, ether?: any, nvram?: Uint8Array, wait?: boolean, jit?: boolean,
+	 *   snarf?: import('../../host/host9p.mjs').SnarfLike }} o
 	 *   wait false: start() returns once the kernel runs, not once rio is up;
 	 *   jit: default SCREEN_JIT !== "0"
 	 */
@@ -126,7 +127,7 @@ export class ScreenNode {
 		this.k = await boot({
 			wasm: fs.readFileSync(this.jit ? WASMJIT : WASM), jit: this.jit,
 			conf: o.conf ?? bootConf({ screen: true }).join("\n") + "\n",
-			fs: img?.fs, ether: o.ether, nvram: o.nvram, screen: this.screen,
+			fs: img?.fs, ether: o.ether, nvram: o.nvram, snarf: o.snarf, screen: this.screen,
 			onConsole: (b) => {
 				this.text += this.dec.decode(b, { stream: true });
 				for (const f of this.screen.waiters.splice(0)) f();

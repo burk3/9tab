@@ -11,6 +11,11 @@
  * #Z/nvram, when the host supplied one, is the machine's nvram
  * (readnvram, factotum -S: nvram=#Z/nvram).  #Z/pmctl takes
  * "power off" (scram): the host halts.
+ *
+ * #Z/snarf, when the host supplied one, is the host's clipboard as
+ * rio and drawterm use /dev/snarf: reads come from the host's text
+ * (a read at offset 0 takes its snapshot); what one open for writing
+ * writes is gathered here and handed to the host whole at its close.
  */
 #include "u.h"
 #include "../port/lib.h"
@@ -26,21 +31,42 @@ HOSTIMPORT(host_9p_close)	void	host_9p_close(int);
 HOSTIMPORT(host_nvram_size)	int	host_nvram_size(void);
 HOSTIMPORT(host_nvram_read)	int	host_nvram_read(double, u32int, u32int);
 HOSTIMPORT(host_nvram_write)	int	host_nvram_write(double, u32int, u32int);
+HOSTIMPORT(host_snarf_size)	int	host_snarf_size(void);
+HOSTIMPORT(host_snarf_read)	int	host_snarf_read(double, u32int, u32int);
+HOSTIMPORT(host_snarf_write)	int	host_snarf_write(u32int, u32int);
 
 enum {
 	Qdir,
 	Q9p,
 	Qnvram,
 	Qpmctl,
+	Qsnarf,
 
+	Snarfmax	= 1<<20,	/* bytes one open for writing may write */
 	Hdrsz	= BIT32SZ+BIT8SZ+BIT16SZ,	/* size[4] type[1] tag[2] */
 };
 
+/* the fixed files, then those the host may leave out (h9tab) */
 static Dirtab h9dir[] = {
 	".",	{Qdir, 0, QTDIR},	0,	DMDIR|0555,
 	"9p",	{Q9p},			0,	0666,
 	"pmctl",	{Qpmctl},		0,	0220,
-	"nvram",	{Qnvram},		0,	0660,	/* last: absent without a blob */
+	"nvram",	{Qnvram},		0,	0660,
+	"snarf",	{Qsnarf},		0,	0666,
+};
+enum {
+	Nfixed	= 3,	/* ., 9p, pmctl */
+};
+
+/* the snarf being written by one open for writing (Chan.aux) */
+typedef struct Snarfw Snarfw;
+struct Snarfw
+{
+	uchar	*buf;
+	long	n;		/* the text's length */
+	long	cap;
+	int	wrote;		/* a write came */
+	int	bad;		/* a write went past Snarfmax: change nothing */
 };
 
 typedef struct Conn Conn;
@@ -62,11 +88,19 @@ static struct {
 
 static char Enohost[] = "no host 9P file server (boot without fs)";
 
-/* #Z/nvram only exists when the host supplied a blob */
+/* #Z/nvram and #Z/snarf only exist when the host supplied them */
 static int
-ndir(void)
+h9tab(Dirtab *tab)
 {
-	return host_nvram_size() < 0 ? nelem(h9dir)-1 : nelem(h9dir);
+	int n;
+
+	memmove(tab, h9dir, Nfixed*sizeof(Dirtab));
+	n = Nfixed;
+	if(host_nvram_size() >= 0)
+		tab[n++] = h9dir[Nfixed];
+	if(host_snarf_size() >= 0)
+		tab[n++] = h9dir[Nfixed+1];
+	return n;
 }
 
 static int
@@ -77,6 +111,8 @@ h9gen(Chan *c, char *name, Dirtab *tab, int ntab, int i, Dir *dp)
 	r = devgen(c, name, tab, ntab, i, dp);
 	if(r == 1 && dp->qid.path == Qnvram)
 		dp->length = host_nvram_size();
+	if(r == 1 && dp->qid.path == Qsnarf)
+		dp->length = host_snarf_size();
 	return r;
 }
 static char Enotmsg[] = "#Z: write is not one 9P T-message";
@@ -117,23 +153,33 @@ h9attach(char *spec)
 static Walkqid*
 h9walk(Chan *c, Chan *nc, char **name, int nname)
 {
-	return devwalk(c, nc, name, nname, h9dir, ndir(), h9gen);
+	Dirtab tab[nelem(h9dir)];
+
+	return devwalk(c, nc, name, nname, tab, h9tab(tab), h9gen);
 }
 
 static int
 h9stat(Chan *c, uchar *db, int n)
 {
-	return devstat(c, db, n, h9dir, ndir(), h9gen);
+	Dirtab tab[nelem(h9dir)];
+
+	return devstat(c, db, n, tab, h9tab(tab), h9gen);
 }
 
 static Chan*
 h9open(Chan *c, int omode)
 {
+	Dirtab tab[nelem(h9dir)];
 	Conn *cn;
-	int id;
+	int id, m;
 
-	if(c->qid.type & QTDIR || c->qid.path != Q9p)
-		return devopen(c, omode, h9dir, ndir(), h9gen);
+	if(c->qid.type & QTDIR || c->qid.path != Q9p){
+		c = devopen(c, omode, tab, h9tab(tab), h9gen);
+		m = openmode(omode);
+		if(c->qid.path == Qsnarf && (m == OWRITE || m == ORDWR))
+			c->aux = smalloc(sizeof(Snarfw));
+		return c;
+	}
 	if(openmode(omode) != ORDWR)
 		error(Eperm);
 	cn = smalloc(sizeof(Conn));
@@ -159,8 +205,22 @@ static void
 h9close(Chan *c)
 {
 	Conn *cn, **l;
+	Snarfw *w;
 
-	if((c->flag & COPEN) == 0 || c->qid.path != Q9p)
+	if((c->flag & COPEN) == 0)
+		return;
+	if(c->qid.path == Qsnarf){
+		w = c->aux;
+		c->aux = nil;
+		if(w == nil)
+			return;
+		if(w->wrote && !w->bad)
+			host_snarf_write(HOSTPTR(w->buf), w->n);
+		free(w->buf);
+		free(w);
+		return;
+	}
+	if(c->qid.path != Q9p)
 		return;
 	cn = c->aux;
 	c->aux = nil;
@@ -179,6 +239,41 @@ h9close(Chan *c)
 
 static void pmctl(char*, long);
 
+/* gather a write to #Z/snarf; the host gets the whole text at the close */
+static void
+snarfwrite(Snarfw *w, void *va, long n, vlong off)
+{
+	uchar *nb;
+	long cap;
+
+	if(w == nil)
+		error(Eperm);
+	if(off < 0 || n < 0)
+		error(Ebadarg);
+	if(off+n > Snarfmax){
+		w->bad = 1;
+		error(Etoobig);
+	}
+	w->wrote = 1;
+	if(off+n > w->cap){
+		cap = w->cap < 4096 ? 4096 : w->cap;
+		while(cap < off+n)
+			cap *= 2;
+		if(cap > Snarfmax)
+			cap = Snarfmax;
+		nb = realloc(w->buf, cap);
+		if(nb == nil)
+			error(Enomem);
+		w->buf = nb;
+		w->cap = cap;
+	}
+	if(off > w->n)
+		memset(w->buf+w->n, 0, off-w->n);
+	memmove(w->buf+off, va, n);
+	if(off+n > w->n)
+		w->n = off+n;
+}
+
 static int
 replied(void *a)
 {
@@ -192,11 +287,20 @@ replied(void *a)
 static long
 h9read(Chan *c, void *va, long n, vlong off)
 {
+	Dirtab tab[nelem(h9dir)];
 	Conn *cn;
 	int got;
 
 	if(c->qid.type & QTDIR)
-		return devdirread(c, va, n, h9dir, ndir(), h9gen);
+		return devdirread(c, va, n, tab, h9tab(tab), h9gen);
+	if(c->qid.path == Qsnarf){
+		if(off < 0)
+			error(Ebadarg);
+		got = host_snarf_read((double)off, HOSTPTR(va), n);
+		if(got < 0)
+			error(Enonexist);
+		return got;
+	}
 	if(c->qid.path == Qnvram){
 		got = host_nvram_read((double)off, HOSTPTR(va), n);
 		if(got < 0)
@@ -246,6 +350,9 @@ h9write(Chan *c, void *va, long n, vlong off)
 		return t;
 	case Qpmctl:
 		pmctl(va, n);
+		return n;
+	case Qsnarf:
+		snarfwrite(c->aux, va, n, off);
 		return n;
 	}
 	cn = c->aux;

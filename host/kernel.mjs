@@ -19,6 +19,8 @@ import { host9pImports } from "./host9p.mjs";
  *   kernel writes change it in place, so a reboot with the same array keeps them
  * @property {EtherPortLike} [ether]  the node's ether port (#l0); none: no interface
  * @property {ScreenLike} [screen]  the node's screen (#i, #m, #b); none: no screen
+ * @property {import("./host9p.mjs").SnarfLike} [snarf]  the host's clipboard text, #Z/snarf
+ *   (rio's /dev/snarf); none: no #Z/snarf
  */
 
 /**
@@ -553,6 +555,7 @@ export async function boot(opts) {
 			...host9pImports(opts.fs, {
 				mem: u8,
 				nvram: opts.nvram,
+				snarf: opts.snarf,
 				raise() {
 					if (result) return;
 					irqword()[0] |= IRQ_HOST9P;

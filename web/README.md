@@ -11,7 +11,8 @@ requests outside the page's own origin.
 | `app.mjs` | Both pages: front door, node view (console, status line, grid panel, join panel), tab behaviour. |
 | `console.mjs` | The console: a dumb UTF-8 line console with bounded scrollback. On a terminal with a screen it is the kernel log, behind the `log` toggle. |
 | `screen.mjs` | A terminal's screen: the canvas (sized to its box at boot, Plan 9 pixels a whole number of device pixels, `fitScreen`), the Plan 9 cursor as its CSS cursor, and input: mouse buttons 1-3 and the wheel (4, 5), keys through `KeyMapper` (`host/screen.mjs`: a key that types a character sends that character as text, other keys their scancode after Shift, Ctrl and Alt are put in step; all keys scancodes with `keys=raw`), text from a hidden textarea (a phone's keyboard, pastes); touch: tap is button 1, drag is a button 1 drag, long press is button 3. |
-| `node-worker.mjs` | The Web Worker that owns one node: kernel, ether port, root image, and the first node's saved tree. |
+| `clip.mjs` | The node's snarf (`/dev/snarf`, `#Z/snarf`) and this device's clipboard: the `clipboard` toggle in the bar over the screen or console and its panel (a text box with the node's snarf text; "Give to the node"; "Copy to this device"; "Paste from this device", which turns on reading the device's clipboard). The logic is `ClipSync` in `host/clip.mjs`; see "Copy and paste" below. |
+| `node-worker.mjs` | The Web Worker that owns one node: kernel, ether port, root image, the first node's saved tree, and the node's snarf text. |
 | `stateidb.mjs` | The grids saved in this browser (IndexedDB `9back`: `grids`, `files`), the first node's state store (`IdbStore`, AGENTS.md "Persistent root"), the first-node lock (Web Locks `9back.first.<grid>`). |
 | `support.mjs` | The browser check, and the page shown instead of a broken node. |
 | `style.css`, `favicon.svg` | Look: rio/acme colours, light and dark. |
@@ -69,6 +70,45 @@ fetched from the site for it but a changed file that was never read.
 When IndexedDB is unavailable or full, the node runs in
 memory and its console says once that the files are not being saved.
 
+## Copy and paste
+
+Every node in a page has `/dev/snarf` (`#Z/snarf`, AGENTS.md "Host
+device `#Z`"), its snarf text held by the worker. Rio uses it as
+drawterm's rio does: its button-2 snarf and cut write it, its paste
+reads it. On a console, `cat /dev/snarf` and `echo -n text >/dev/snarf`
+do the same.
+
+- Out of the node: when the node writes its snarf, the page calls
+  `navigator.clipboard.writeText` at once. When the browser refuses (a
+  page on plain http is not a secure context and gets no clipboard API;
+  a page without the focus; the browser's policy), the `clipboard`
+  toggle says `text waiting`, and the panel's "Copy to this device"
+  copies the text from the click (`document.execCommand('copy')` on the
+  selected box where there is no API; failing that the text is left
+  selected for the user).
+- Into the node: "Paste from this device" reads this device's clipboard
+  now (the browser may ask for permission then) and turns on reading it
+  again by itself, remembered in this browser (`localStorage`
+  `9back.clipboard.read`), and "Stop" turns that off. While it is on,
+  the page reads the clipboard when the screen or the console gets the
+  focus or a pointer goes down on it, and when the window gets the
+  focus, but only while `navigator.permissions.query({name:
+  'clipboard-read'})` says `granted`; where that query is not supported
+  (Firefox, Safari) nothing is read but by the control itself. Text new
+  on the clipboard becomes the node's snarf, so the next paste in rio
+  pastes it. The clipboard is never read before the user used the
+  control.
+- The panel (over the top of the screen on a terminal, under the bar
+  on a console) has a text box that always shows the node's snarf; "Give to the
+  node" makes the box the node's snarf. This is the whole path on plain
+  http (a phone on `http://<lan-ip>`).
+
+A paste onto the canvas (Ctrl-V) is still typed into the node as text,
+as a paste into the console's line is sent as console input.
+
+The snarf text stays in the page, its worker and its kernel: it is
+never sent to the hub, put in a URL, or written to the log or console.
+
 ## Worker messages
 
 Page to worker:
@@ -81,6 +121,7 @@ Page to worker:
 | `{t:'mouse', x, y, b}` | The mouse, absolute, in screen pixels; `b`: Plan 9 buttons (1, 2, 4; 8, 16 the wheel). |
 | `{t:'key', code, down}` | A key that types no character (or any key, with `keys=raw`), as `KeyboardEvent.code`, going down or up. |
 | `{t:'text', text}` | Characters, typed as runes: keys that type one, a phone's keyboard, pastes. |
+| `{t:'snarf', text}` | The node's snarf text is now `text` (from this device's clipboard or the clipboard panel); the next read of `/dev/snarf` gives it. |
 | `{t:'ack'}` | The last `cons` message is on screen; the next may come. |
 | `{t:'hello', hello}` | Update what this node tells the grid (`port.setHello`). |
 | `{t:'visible'}` | The page became visible: reconnect the hub socket now. |
@@ -104,6 +145,7 @@ Worker to page:
 | `{t:'peers', peers, me}` | The grid: `port.peers`, and this node's MAC. |
 | `{t:'net', state, mac, id}` | Ether port state: `connecting` (WebSocket: not connected; BroadcastChannel: hearing the others again after this worker was frozen), `open`, `closed`; `id` is the port's presence id (BroadcastChannel), which the page uses to say `bye` for the worker at `pagehide`. |
 | `{t:'export', data, files, bytes, gone}` or `{t:'export', error}` | The grid's own files as a `.tar.gz` (`Uint8Array`, transferred; `files` and `bytes` in it, `gone`: the image's paths removed, which a tar cannot hold), or why not. |
+| `{t:'snarf', text}` | The kernel wrote `/dev/snarf` (rio's snarf, or a program): the node's new snarf text, for this device's clipboard. |
 | `{t:'address', ip}` | The node's IPv4 address, learnt from its own frames (`host/ipwatch.mjs`); it is also in the hello's `device.ip`, so the grid view shows it. |
 
 ## Running it

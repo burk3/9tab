@@ -226,6 +226,21 @@ function makeScreen(s) {
 	};
 }
 
+/**
+ * The node's snarf text (#Z/snarf, host/host9p.mjs SnarfLike): the
+ * kernel's writes go to the page (`snarf`), the page's text comes in
+ * (`snarf`). It lives here and in the page only, and outlives reboots.
+ */
+const snarf = {
+	text: '',
+	get() { return this.text; },
+	/** @param {string} t */
+	set(t) {
+		this.text = t;
+		post({ t: 'snarf', text: t });
+	},
+};
+
 /** this node's address, learnt from its frames (host/ipwatch.mjs), kept in its hello */
 let address = null;
 /** @type {any} */
@@ -299,6 +314,7 @@ async function start(m) {
 			confText: m.conf, port: port ?? undefined, root, rootFiles, device,
 			state: persist ? new IdbStore(m.grid) : undefined,
 			screen: m.screen ? makeScreen(m.screen) : undefined,
+			snarf,
 			onConsole,
 			onState(s, why) {
 				if (s === 'booting') {
@@ -369,6 +385,9 @@ onmessage = (ev) => {
 		break;
 	case 'text':
 		if (typeof m.text === 'string') node?.text(m.text);
+		break;
+	case 'snarf':
+		if (typeof m.text === 'string') snarf.text = m.text;
 		break;
 	case 'ack':
 		inflight = false;
