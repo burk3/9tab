@@ -37,14 +37,20 @@ something it states, change the statement in the same piece of work.
 | `site/` | The public site, `https://9tab.us/`: static HTML and one stylesheet, no scripts, no external requests (`index.html`, `play.html`: what to do with a grid, the demos and stock things to try, `faq.html`, `404.html`, `style.css`), uploaded to Cloudflare as the directory is. |
 | `README.md`, `LICENSE`, `LICENSES/` | What the repository's visitor reads first; which parts are under which licence and the licence texts. |
 | `vendor/` | Gitignored: downloaded toolchains, the 9front arm64 userland seed, anything fetched. |
-| `build/` | Gitignored: all build outputs (`build/9tab.wasm`, `build/9tab-jit.wasm`, the base root image `build/root.tar.gz` and `build/root.tar`, its manifest `build/root.files.txt` and the contents it names, `build/rootfiles/<2 hex>/<hash>`, `build/seedfs/`: files extracted from the seed by `tools/seedget.mjs`, `build/cf/hub/`: the Cloudflare hub's static assets, staged by `tools/mkcf.mjs`). |
+| `build/` | Gitignored: all build outputs (the kernels `build/9tab.wasm` and `build/9tab-jit.wasm`, memory32, served and booted, lowered from the linker's wasm64 `build/9tab64.wasm` and `build/9tab64-jit.wasm`, the base root image `build/root.tar.gz` and `build/root.tar`, its manifest `build/root.files.txt` and the contents it names, `build/rootfiles/<2 hex>/<hash>`, `build/seedfs/`: files extracted from the seed by `tools/seedget.mjs`, `build/cf/hub/`: the Cloudflare hub's static assets, staged by `tools/mkcf.mjs`). |
 
 ## Architecture decisions (fixed; do not relitigate, raise problems instead)
 
-1. **Target**: `wasm64-freestanding` (memory64), one module `build/9tab.wasm`
-   = 9front kernel C (compiled with `zig cc`) + `libkwemu` (Zig). RAM stays
-   below 4 GiB. Host imports and exports use only `i32`/`f64` values
-   (pointers cross the boundary as `u32`), never `i64`, so JS needs no BigInt.
+1. **Target**: `wasm64-freestanding` (memory64): 9front kernel C (compiled
+   with `zig cc`) + `libkwemu` (Zig), linked into one wasm64 module
+   (`build/9tab64.wasm`), which Binaryen's `wasm-opt` then lowers to a
+   32-bit memory and table (`build/9tab.wasm`). The lowered module is the
+   one served to every browser and booted everywhere, so engines without
+   memory64 run it; pointers stay `i64` in its code, and every address is
+   wrapped to `i32`, which is exact because RAM stays below 4 GiB. The
+   wasm64 module stays bootable, for comparison. Host imports and exports
+   use only `i32`/`f64` values (pointers cross the boundary as `u32`),
+   never `i64`, so JS needs no BigInt.
 2. **Type model**: Plan 9's, not clang's LP64: `long`/`ulong` are 32 bits,
    `vlong` 64, `uintptr` and pointers 64 (the same as 9front arm64, so
    kernel/user shared layouts such as `Tos`, `Ureg`, `Dir` encodings match).
@@ -142,13 +148,21 @@ something it states, change the statement in the same piece of work.
 
 - **Kernel**: a node runs user code with kwemu's JIT
   (`build/9tab-jit.wasm`) unless the page fragment says `jit=0` or the
-  CLI `--no-jit`. `chooseKernel` (`host/node.mjs`) first checks that the
+  CLI `--no-jit`. Both kernels are the lowered, memory32 modules, the same
+  for every browser. `chooseKernel` (`host/node.mjs`) first checks that the
   environment can run the JIT (`jitUnusable` in `host/jit.mjs`:
-  synchronous compile and instantiate of a small module with a table
-  import, as the JIT does), then fetches only the kernel it will run; when
-  the JIT cannot run, the JIT kernel does not load, or it does not boot,
-  the node runs the interpreter kernel (`build/9tab.wasm`) and its
-  console (page note, CLI stderr) gets one line saying why.
+  synchronous compile and instantiate of a small module that imports a
+  32-bit memory and table of another module's, as the JIT's modules
+  import the lowered kernel's; for a wasm64 kernel, loaded with the CLI's
+  `-w`, it checks again with a 64-bit memory and table), then fetches
+  only the kernel it will run; when the JIT cannot run, the JIT kernel
+  does not load, or it does not boot, the node runs the interpreter
+  kernel (`build/9tab.wasm`) and its console (page note, CLI stderr) gets
+  one line saying why. The host learns a module's kind from the module
+  itself (`moduleIsMemory64` in `host/jit.mjs`: the linker's
+  `target_features` section, from which the lowering drops `memory64`),
+  never from its name, and tells the JIT host, so both kinds boot with
+  and without the JIT.
 
 - **A grid** has a random id, a join key and one *first node*, the tab
   that created it. Its network is 10.9.0.0/24, authdom `9tab`, user
@@ -577,12 +591,16 @@ contract in `emu/KERNEL.md`). The module must then also export its
 function table as `__indirect_function_table` (`wasm-ld --export-table`),
 whose 1024 kwemu stub entries are the JIT's slots; the table never grows.
 Exception to the no-`i64` rule: `ptr` and `len` here are wasm64 pointers
-and sizes, `i64`, so JS receives BigInt.
+and sizes, `i64`, so JS receives BigInt; the lowering leaves them `i64`
+at the boundary. The host tells kwemu the kernel's memory kind (caps bit
+1, from `moduleIsMemory64`), and kwemu emits modules of that kind: for
+the lowered kernel they import a 32-bit `env.memory` and `env.table` and
+wrap each address to `i32`; for the wasm64 kernel, 64-bit ones.
 
 | Import | Suspending | Signature | Does |
 | --- | --- | --- | --- |
-| `kw_host_jit_caps` | no | `() -> i32` | Capability bits, asked by `kw_cpu_init`: 0 JIT available, 2 eager (tests only), 3 shared memory, 4 the table is offered to modules as `env.table`, 5 the engine compiles fixed-width SIMD. 0: kwemu only interprets. |
-| `kw_host_jit_compile` | no | `(ptr: i64, len: i64, slot: i32, flags: i32) -> i32` | Compile the `len`-byte wasm module at `ptr` (imports `env.memory`, `env.table`; exports `f`), install `f` in table slot `slot`; flags bit 0: call `f(0n,0n,0n,0n)` once first. 0 installed, -1 failed (slot untouched); never throws. |
+| `kw_host_jit_caps` | no | `() -> i32` | Capability bits, asked by `kw_cpu_init`: 0 JIT available, 1 32-bit memory and table (the lowered kernel), 2 eager (tests only), 3 shared memory, 4 the table is offered to modules as `env.table`, 5 the engine compiles fixed-width SIMD. 0: kwemu only interprets. |
+| `kw_host_jit_compile` | no | `(ptr: i64, len: i64, slot: i32, flags: i32) -> i32` | Compile the `len`-byte wasm module at `ptr` (imports `env.memory`, `env.table`, of the kernel's kind; exports `f`), install `f` in table slot `slot`; flags bit 0: call `f(0n,0n,0n,0n)` once first. 0 installed, -1 failed (slot untouched); never throws. |
 | `kw_host_jit_free` | no | `(slot: i32)` | Put back the stub the slot held before its first compile. |
 
 Later tables (more devices) are added by the work that introduces them,
@@ -791,8 +809,9 @@ telemetry; in PowerShell set it with `$env:WRANGLER_SEND_METRICS =
 ## Building and running
 
 ```sh
-node tools/build.mjs            # everything that is stale -> build/9tab.wasm, build/9tab-jit.wasm
-node host/cli.mjs [--jit]       # boot it under Node (Ctrl-] quits); --hub mode: JIT unless --no-jit
+node tools/getbinaryen.mjs      # once: Binaryen (wasm-opt), the pinned release for this platform -> vendor/binaryen
+node tools/build.mjs            # everything that is stale -> build/9tab64.wasm, build/9tab64-jit.wasm (linked), lowered to build/9tab.wasm, build/9tab-jit.wasm
+node host/cli.mjs [--jit]       # boot it under Node (Ctrl-] quits); --hub mode: JIT unless --no-jit; -w build/9tab64-jit.wasm: the wasm64 module
 node tools/mkseedroot.mjs       # base root image from the seed (tools/root.proto) -> build/root.tar.gz and the same tar plain, build/root.tar (for the hub to compress), the manifest of the rest build/root.files.txt and its contents build/rootfiles/; --full: everything in one image, no manifest
 node tools/rootuse.mjs          # which files the three kinds of boot open (the base set); --proto tools/root.proto: must be none
 node host/cli.mjs --root build/root.tar.gz   # boot the stock way onto that tree and its manifest (behind #Z) [--service cpu] [--key k] [--state dir]
@@ -801,7 +820,19 @@ node --test test/               # tests
 ```
 
 `SEED` (environment variable) names the seed tar (default `vendor/seed/9front-arm64.tar`, else the main checkout's), for every tool that reads it. `tools/p9vm.mjs` (the 9front VM) takes its image and kernel from this tree's `vendor/`, else from the main checkout's (`git rev-parse --git-common-dir`), read-only (`snapshot=on`). `ZIG` (environment variable) names the zig binary; default: `vendor/zig/zig`
-if it exists, else `zig` on PATH. The build must work on Windows (Git Bash
+if it exists, else `zig` on PATH. `WASM_OPT` names Binaryen's `wasm-opt`
+(it must have `--table64-lowering`); default: this tree's
+`vendor/binaryen`, else the main checkout's, else `wasm-opt` on PATH
+(`findWasmOpt` in `tools/getbinaryen.mjs`). `node tools/getbinaryen.mjs
+[--dest dir]` downloads Binaryen 133, the release unkernel pins, for
+Windows, Linux or macOS (x86_64, arm64) from Binaryen's GitHub releases,
+checks it against the SHA-256 pinned in the tool (the release's own
+checksum files) and unpacks it, with Node's built-ins only, into a new
+directory that becomes `vendor/binaryen`. Without a `wasm-opt` the
+build fails with one line saying how to get one, and removes a lowered
+module older than its input, so the wasm64 module is never served under
+the lowered name. The build's last line gives the lowering's time and
+both kinds' sizes. The build must work on Windows (Git Bash
 or PowerShell), Linux and macOS: no `make`, no shell-only scripts, no
 symlinks, LF line endings everywhere. No path component in the repository (or a tool's output tree) may be a Windows reserved name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, any case, any extension): where a tree mirrors Plan 9 paths (`root/`, `sys/`, `build/seedfs`) such a component is stored with one more leading underscore (`aux` -> `_aux`, `_aux` -> `__aux`), and `tools/hostpath.mjs` maps it back; `test/paths.test.mjs` enforces it.
 
@@ -811,8 +842,22 @@ syntax); `tools/build.mjs` generates `build/gen/conf.c`, `errstr.h` and
 under `dev` plus its `devX.c`. Its `bootdir` section lists the files of
 `#/boot` (host path or `seed:/path` in the userland seed tar, then the
 name; `dir/*`), linked into the kernel image. kwemu is `build/kwemu.o`
-(`build/kwemu-jit.o` in `9tab-jit.wasm`, linked `--export-table`), built
-by `tools/build-emu.mjs`, which build.mjs runs. Extra compiler flags:
+(`build/kwemu-jit.o` in `9tab64-jit.wasm`, linked `--export-table`), built
+by `tools/build-emu.mjs`, which build.mjs runs. The last step lowers
+each linked module (`lower` in `tools/build.mjs`): `wasm-opt -g
+--mvp-features`, an `--enable-...` for exactly each feature in the
+module's `target_features` (exception handling among them), then
+`--memory64-lowering --table64-lowering -O2`; `-g` keeps the name
+section, so traps still name their functions. A module is lowered again
+only when its input, the flags or `wasm-opt`'s version changed (the key
+in `<module>.cmd`). In V8 (`node tools/bench.mjs`, medians of 5
+interleaved runs) the lowered modules are faster than the wasm64 ones
+on every benchmark, JIT and interpreter; the lowering alone gains 2 to
+20%, `-O2` after it 5 to 24% (system calls with the JIT 24%, TCP 10 to
+16%, the TLS root 5%) and makes the modules 4% smaller; `-O3` is no
+faster. `LOWEROPT` in the environment replaces `-O2`
+(wasm-opt flags; empty: lowering only); with `WASMDEBUG=1` the lowering
+does not optimise, so the DWARF still matches. Extra compiler flags:
 `CFLAGS` in the environment (words split at whitespace). `SJLJFIX` in
 the environment picks the treatment of functions that call setjmp
 ("Dialect", locals across `waserror()`): `escape` (the default), `all`

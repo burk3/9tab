@@ -8,6 +8,8 @@
  *
  *	node tools/wasmsections.mjs [build/9tab.wasm ...] [--no-boot]
  *
+ * With no module named: the four kernels, lowered and wasm64, that exist.
+ *
  * @module wasmsections
  */
 
@@ -78,7 +80,8 @@ export function sections(b) {
 }
 
 /**
- * The data segments: offset in the file and length of each one's bytes.
+ * The data segments: offset in the file and length of each one's bytes, and
+ * an active one's address in memory (addr; -1 for a passive one).
  * @param {Uint8Array} b @param {Section} s
  */
 export function dataSegments(b, s) {
@@ -88,15 +91,16 @@ export function dataSegments(b, s) {
 		let flags;
 		[flags, o] = leb(b, o);
 		if (flags === 2) [, o] = leb(b, o);	/* memory index */
+		let addr = -1;
 		if (flags !== 1) {
 			/* constant expression up to `end` (0x0b): i32.const/i64.const with a LEB */
 			o++;
-			[, o] = leb(b, o);
+			[addr, o] = leb(b, o);
 			if (b[o++] !== 0x0b) throw new Error("data segment: unexpected offset expression");
 		}
 		let len;
 		[len, o] = leb(b, o);
-		segs.push({ off: o, len });
+		segs.push({ off: o, len, addr });
 		o += len;
 	}
 	return segs;
@@ -133,15 +137,18 @@ function report(file, opt) {
 	const data = secs.find((s) => s.id === 11);
 	if (!data || !opt.boot) return;
 	const segs = dataSegments(b, data);
-	const buf = Buffer.from(b.buffer, b.byteOffset, b.length);
 	let boot = 0, zeros = 0;
 	for (const sg of segs) for (let i = sg.off; i < sg.off + sg.len; i++) if (b[i] === 0) zeros++;
 	console.log(`  data: ${segs.length} segments, ${segs.reduce((a, s) => a + s.len, 0)} bytes (${zeros} zero bytes)`);
+	/* the memory the active segments make: wasm-opt splits segments at runs of zeros */
+	const active = segs.filter((sg) => sg.addr >= 0);
+	const lo = Math.min(...active.map((sg) => sg.addr)), hi = Math.max(...active.map((sg) => sg.addr + sg.len));
+	const mem = Buffer.alloc(active.length ? hi - lo : 0);
+	for (const sg of active) mem.set(b.subarray(sg.off, sg.off + sg.len), sg.addr - lo);
 	for (const f of bootFiles()) {
 		let c;
 		try { c = fs.readFileSync(f.host); } catch { continue; }
-		const at = buf.indexOf(c, data.body);
-		const inData = at >= data.body && at + c.length <= data.body + data.size;
+		const inData = mem.indexOf(c) >= 0;
 		if (inData) boot += c.length;
 		console.log(`    #/boot/${f.name.padEnd(14)} ${kb(c.length)} KiB raw ${kb(gz(c))} gzip ${kb(br(c))} brotli${inData ? "" : "  (not found in the data section)"}`);
 	}
@@ -152,7 +159,7 @@ function main() {
 	const args = process.argv.slice(2);
 	const boot = !args.includes("--no-boot");
 	let files = args.filter((a) => !a.startsWith("--"));
-	if (!files.length) files = ["build/9tab.wasm", "build/9tab-jit.wasm"].map((f) => path.join(ROOT, f)).filter((f) => fs.existsSync(f));
+	if (!files.length) files = ["build/9tab.wasm", "build/9tab-jit.wasm", "build/9tab64.wasm", "build/9tab64-jit.wasm"].map((f) => path.join(ROOT, f)).filter((f) => fs.existsSync(f));
 	for (const f of files) report(f, { boot });
 }
 

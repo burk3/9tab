@@ -16,6 +16,11 @@ Site: <https://9tab.us/>. Public grid hub: <https://grid.9tab.us/>. Source: <htt
 - Node.js (a recent release; the host, hub, tools and tests are plain ESM
   with no dependencies, so there is nothing to `npm install`).
 - zig 0.17.1, as `vendor/zig/zig`, or named by `ZIG`, or on `PATH`.
+- Binaryen's `wasm-opt` (version 133, or any with `--table64-lowering`),
+  as `vendor/binaryen/bin/wasm-opt`, or named by `WASM_OPT`, or on
+  `PATH`: the build lowers the linked wasm64 kernel to a 32-bit memory.
+  `node tools/getbinaryen.mjs` downloads the official release for this
+  platform into `vendor/binaryen` and checks it against a pinned SHA-256.
 - The 9front arm64 userland seed, `vendor/seed/9front-arm64.tar` (or named
   by `SEED`). It is made from the official 9front arm64 QEMU image,
   `vendor/9front-12175.arm64.qcow2.gz`, by `tools/p9vm.mjs`; see
@@ -23,12 +28,14 @@ Site: <https://9tab.us/>. Public grid hub: <https://grid.9tab.us/>. Source: <htt
   also need `qemu-system-aarch64` and `7z`.
 
 `vendor/` and `build/` are not in the repository. The build downloads
-nothing: put the toolchain and the seed in `vendor/` yourself.
+nothing: put the toolchain and the seed in `vendor/` yourself (or run
+`tools/getbinaryen.mjs` for Binaryen).
 
 ## Build and run
 
 ```sh
 node tools/build.mjs            # kernel -> build/9tab.wasm, build/9tab-jit.wasm
+                                # (lowered from the linked build/9tab64*.wasm)
 node tools/mkseedroot.mjs       # root image -> build/root.tar.gz, build/root.tar,
                                 # build/root.files.txt, build/rootfiles/
 node host/cli.mjs --root build/root.tar.gz   # boot one node under Node (Ctrl-] quits)
@@ -56,8 +63,10 @@ with the Node hub): `node tools/mkcf.mjs` stages its files and
 `cf/hub/wrangler.jsonc` deploys it; see "Hosting on Cloudflare" in
 `AGENTS.md`.
 
-Browsers: a current Chrome, Edge or Firefox (the kernel needs memory64 and
-JSPI). A three-button mouse is assumed.
+Browsers: a current Chrome, Edge or Firefox (the kernel needs JSPI and
+WebAssembly exception handling; the served kernel has a 32-bit memory, so
+memory64 is not needed). Safari has not been tried. A three-button mouse
+is assumed.
 
 ## Where things are written down
 

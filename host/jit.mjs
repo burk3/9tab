@@ -9,7 +9,9 @@
 // module "unkernel":
 //
 //   kw_host_jit_caps() -> u32        bit 0 available, bit 1 32-bit memory
-//                                    (never here), bit 2 eager (tests only),
+//                                    (a lowered kernel: the code imports a
+//                                    32-bit env.memory and env.table and
+//                                    wraps its addresses), bit 2 eager (tests only),
 //                                    bit 3 shared memory, bit 4 the kernel's
 //                                    table is offered as env.table (always),
 //                                    bit 5 the engine compiles fixed-width
@@ -22,7 +24,8 @@
 //                                    f(x, 0, irqp, jl) returns 0 at once
 //   kw_host_jit_free(slot: i32)      put the slot's original function back
 //
-// ptr and len are wasm64 pointers/sizes, so they arrive as BigInt.
+// ptr and len are wasm64 pointers/sizes, so they arrive as BigInt, also
+// from a lowered kernel (the lowering keeps i64 at the boundary).
 //
 // kwemu owns the slots: 1024 stub functions already in the kernel's
 // exported __indirect_function_table, so the table never grows. Compiling
@@ -66,7 +69,8 @@
  * @property {() => WebAssembly.Memory} memory the kernel's memory, read at call time
  * @property {() => (WebAssembly.Table | undefined)} table the kernel's exported
  *   __indirect_function_table, read at call time (first needed by kw_cpu_init)
- * @property {() => boolean} [memory64] whether that memory is memory64 (default: true)
+ * @property {() => boolean} [memory64] whether that memory is memory64 (moduleIsMemory64 of the
+ *   kernel; default: true)
  * @property {boolean} [enabled] offer the JIT (default true; false: caps 0, kwemu interprets)
  * @property {boolean} [eager] caps bit 2, compile every block on its first entry (tests only)
  * @property {boolean} [simd] offer fixed-width SIMD (default: when the engine validates it)
@@ -94,30 +98,92 @@ const NUDGE_BYTES = 64 << 20;
 const NUDGE_MAX = 2 ** 32;
 const NUDGE_PATIENCE_MS = 250;
 
+/** @param {number} id @param {number[]} body a module section */
+const section = (id, body) => [id, body.length, ...body];
+const ENV = [3, 101, 110, 118];
+/** limits with a minimum of 1: flag 0, or 4 for a 64-bit index */
+const limits1 = (/** @type {boolean} */ i64) => [i64 ? 4 : 0, 1];
+
 /**
- * A module like the JIT's in what it asks of the engine: it imports a
- * funcref table as env.table and exports f, which returns 42.
+ * The kernel's side of the probe: a module that defines a memory and a
+ * funcref table of one kind, 32- or 64-bit, and exports them as the
+ * kernel exports its own ("memory", "table").
+ * @param {boolean} i64
  */
-const JIT_PROBE = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 2, 15, 1, 3, 101, 110, 118, 5, 116, 97, 98, 108, 101, 1, 112, 0, 1,
-  3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0, 10, 6, 1, 4, 0, 65, 42, 11]);
+function probeKernel(i64) {
+  return new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
+    ...section(4, [1, 0x70, ...limits1(i64)]),
+    ...section(5, [1, ...limits1(i64)]),
+    ...section(7, [2, 6, 109, 101, 109, 111, 114, 121, 2, 0, 5, 116, 97, 98, 108, 101, 1, 0])]);
+}
+
+/**
+ * A module like the JIT's in what it asks of the engine: it imports the
+ * kernel's memory as env.memory and its table as env.table (both 32- or
+ * both 64-bit, as kwemu emits them for that kernel) and exports f, which
+ * loads from the memory and returns 42 plus the (zero) word it read.
+ * @param {boolean} i64
+ */
+function probeJit(i64) {
+  return new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
+    ...section(1, [1, 0x60, 0, 1, 0x7f]),
+    ...section(2, [2, ...ENV, 6, 109, 101, 109, 111, 114, 121, 2, ...limits1(i64), ...ENV, 5, 116, 97, 98, 108, 101, 1, 0x70, ...limits1(i64)]),
+    ...section(3, [1, 0]),
+    ...section(7, [1, 1, 102, 0, 0]),
+    // f: (i32|i64).const 0; i32.load; i32.const 42; i32.add
+    ...section(10, [1, 10, 0, i64 ? 0x42 : 0x41, 0, 0x28, 2, 0, 0x41, 42, 0x6a, 0x0b])]);
+}
+
+/**
+ * Does this kernel module have a 64-bit (memory64) memory? The kernel
+ * comes as the linker's wasm64 module (build/9tab64*.wasm) and the same
+ * lowered to a 32-bit memory and table (build/9tab*.wasm), with i64
+ * pointers in the code either way. The JS API shows no memory's type, so
+ * this reads the linker's "target_features" section, from which the
+ * lowering drops memory64; a module without the section counts as wasm64.
+ * @param {WebAssembly.Module} module
+ * @returns {boolean}
+ */
+export function moduleIsMemory64(module) {
+  const secs = WebAssembly.Module.customSections(module, "target_features");
+  if (!secs.length) return true;
+  const b = new Uint8Array(secs[0]);
+  let p = 0;
+  const leb = () => {
+    let v = 0, s = 0, c;
+    do { c = b[p++]; v += (c & 0x7f) * 2 ** s; s += 7; } while (c & 0x80);
+    return v;
+  };
+  for (let n = leb(); n > 0 && p < b.length; n--) {
+    const prefix = String.fromCharCode(b[p++]);
+    const len = leb();
+    const name = new TextDecoder().decode(b.subarray(p, p + len));
+    p += len;
+    if (name === "memory64") return prefix !== "-";
+  }
+  return false;
+}
 
 /**
  * Why this environment cannot run kwemu's JIT, or null if it can: the JIT
  * compiles small modules synchronously (new WebAssembly.Module, refused
  * where a Content-Security-Policy lacks 'wasm-unsafe-eval', and on some
  * engines' main threads above a size limit; the node runs in a Worker),
- * instantiates them with the kernel's table and stores their function in
- * it. This does all of that once with a tiny module.
+ * instantiates them with the kernel's memory and table and stores their
+ * function in the table. This does all of that once with a tiny module,
+ * against a memory and table of the kernel's kind: 32-bit (the lowered
+ * kernels, which are served) unless `memory64`.
+ * @param {boolean} [memory64]
  * @returns {string|null}
  */
-export function jitUnusable() {
+export function jitUnusable(memory64 = false) {
   try {
     if (typeof WebAssembly !== "object" || typeof WebAssembly.Module !== "function" || typeof WebAssembly.Instance !== "function")
       return "no synchronous WebAssembly.Module";
-    const table = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
-    const f = new WebAssembly.Instance(new WebAssembly.Module(JIT_PROBE), { env: { table } }).exports.f;
-    table.set(0, f);
-    if (/** @type {any} */ (table.get(0))() !== 42) return "a compiled module returned the wrong value";
+    const k = /** @type {any} */ (new WebAssembly.Instance(new WebAssembly.Module(probeKernel(memory64))).exports);
+    const f = new WebAssembly.Instance(new WebAssembly.Module(probeJit(memory64)), { env: { memory: k.memory, table: k.table } }).exports.f;
+    k.table.set(memory64 ? 0n : 0, f);
+    if (k.table.get(memory64 ? 0n : 0)() !== 42) return "a compiled module returned the wrong value";
     return null;
   } catch (e) {
     return /** @type {Error} */ (e)?.message || String(e);

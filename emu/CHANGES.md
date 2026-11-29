@@ -58,5 +58,5 @@ Differences from upstream's:
 ## Not run
 
 The qemu-aarch64 comparison in `test/a64-test.mjs` (no qemu-user here: it
-checks exit statuses only) and its wasm32+jit mode (needs Binaryen's
-`wasm-opt`; 9tab stays memory64).
+checks exit statuses only). Its wasm32+jit mode runs: `test/emu.test.mjs`
+gives it the build's `wasm-opt` (`WASM_OPT`, `tools/getbinaryen.mjs`).

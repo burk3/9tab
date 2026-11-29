@@ -6,7 +6,8 @@
  *
  *   web/*                 -> /            (index.html, join.html, the page's modules)
  *   host/*                -> /host/
- *   build/9tab.wasm, build/9tab-jit.wasm, build/root.tar.gz,
+ *   build/9tab.wasm, build/9tab-jit.wasm (the lowered kernels, memory32;
+ *   never build/9tab64*.wasm), build/root.tar.gz,
  *   build/root.files.txt, build/rootfiles/** -> /build/
  *
  * plus `_headers` (generated): the Node hub's cross-origin isolation and

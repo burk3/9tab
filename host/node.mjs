@@ -46,7 +46,7 @@ import { firstNode, names, macHex, hostFiles } from './grid.mjs';
 import { openState, baseline, ownFiles } from './rootstate.mjs';
 import { followFirst, watchRootReset, GONE, GONEDIRECT, BACK, RETURNED, LOST, LOSTHUB, LINKED, NEWFIRST, RESET } from './follow.mjs';
 import { watchAddress } from './ipwatch.mjs';
-import { jitUnusable } from './jit.mjs';
+import { jitUnusable, moduleIsMemory64 } from './jit.mjs';
 
 /**
  * @typedef {object} NodeOptions
@@ -93,9 +93,11 @@ const compiled = async (w) => (w instanceof WebAssembly.Module ? w : WebAssembly
 
 /**
  * Pick and load the kernel a node runs: the JIT kernel unless `jit` is
- * false or this environment cannot run the JIT (jit.mjs jitUnusable), else
- * the interpreter kernel; a JIT kernel that does not load or compile is
- * replaced by the interpreter kernel. Only the kernel that runs is loaded
+ * false or this environment cannot run the JIT (jit.mjs jitUnusable, for
+ * the lowered kernels that are served, and again for the loaded one's
+ * memory when it is a wasm64 module), else the interpreter kernel; a JIT
+ * kernel that does not load or compile is replaced by the interpreter
+ * kernel. Only the kernel that runs is loaded
  * (both only after a failure). `log` gets one line for each fallback.
  * @param {{ jit?: boolean, load: (jit: boolean) => Promise<WebAssembly.Module|Uint8Array|ArrayBuffer>, log?: (line: string) => void }} o
  * @returns {Promise<{ wasm: WebAssembly.Module, jit: boolean }>}
@@ -108,6 +110,8 @@ export async function chooseKernel(o) {
 			try {
 				const wasm = await compiled(await o.load(true));
 				if (!isJitKernel(wasm)) throw new Error('it is not linked with the JIT');
+				const why64 = moduleIsMemory64(wasm) ? jitUnusable(true) : null;
+				if (why64) throw new Error(`its JIT cannot run on a 64-bit memory here: ${why64}`);
 				return { wasm, jit: true };
 			} catch (e) {
 				o.log?.(`9tab: the JIT kernel did not load (${/** @type {Error} */ (e)?.message ?? e}); running the interpreter kernel`);

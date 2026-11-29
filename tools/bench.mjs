@@ -4,8 +4,9 @@
 //	node tools/bench.mjs [--runs N] [--kernel interp|jit|both] [--only sys,tcp,tls] [name=prefix]...
 //
 // A variant name=prefix boots prefix.wasm (interpreter) or prefix-jit.wasm
-// (kwemu's JIT); the default is current=build/9tab.  Every measurement
-// runs in a fresh Node process; the variants take turns within each round,
+// (kwemu's JIT); the default is current=build/9tab (the lowered, memory32
+// modules; build/9tab64 is the linker's wasm64 build of them).  Every
+// measurement runs in a fresh Node process; the variants take turns within each round,
 // so drift in the machine hits them alike.  Medians are printed at the end.
 //
 //	ktcp two kernels' self-test (selftestip=1, 2) on an in-process loop hub

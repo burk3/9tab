@@ -10,8 +10,6 @@
 /* (module (import "m" "f" (func (result i32))) (func (export "g") (result i32) call 0)) */
 const JSPI_TEST = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 2, 7, 1, 1, 109, 1, 102, 0, 0,
 	3, 2, 1, 0, 7, 5, 1, 1, 103, 0, 1, 10, 6, 1, 4, 0, 16, 0, 11]);
-/* (module (memory i64 0)) */
-const MEMORY64_TEST = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 4, 0]);
 /* (module (func try catch_all end)): legacy exception handling, what the kernel's setjmp/longjmp is built on */
 const EH_TEST = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 8, 1, 6, 0, 6, 64, 25, 11, 11]);
 
@@ -67,7 +65,6 @@ export async function checkSupport(opts = {}) {
 	const add = (id, label, ok, why = '') => checks.push({ id, label, ok, why: ok ? '' : why });
 	const jspi = await checkJspi();
 	add('jspi', 'WebAssembly JSPI (WebAssembly.Suspending, WebAssembly.promising)', jspi === '', jspi);
-	add('memory64', 'WebAssembly memory64', validates(MEMORY64_TEST), 'a memory64 module does not validate');
 	add('eh', 'WebAssembly exception handling (try/catch)', validates(EH_TEST), 'a module with try/catch_all does not validate');
 	add('worker', 'Module Web Workers', typeof Worker === 'function' && moduleWorkers(), 'new Worker(url, { type: "module" }) is not supported');
 	add('net', 'BroadcastChannel and WebSocket', typeof BroadcastChannel === 'function' && typeof WebSocket === 'function',
@@ -111,7 +108,7 @@ export function renderSupport(report) {
 	}
 	const known = document.createElement('p');
 	known.textContent = 'JSPI is known to work in Chrome and Edge 137 or later (desktop and Android), Firefox 153 or later, '
-		+ 'and Safari 27 or later (macOS, and every browser on iOS and iPadOS 27). memory64 in Safari is not verified.';
+		+ 'and Safari 27 or later (macOS, and every browser on iOS and iPadOS 27).';
 	sec.append(h, p, ul, known);
 	return sec;
 }

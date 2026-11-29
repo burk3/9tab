@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// The 9tab core runtime: instantiate build/9tab.wasm, run its kernel
+// The 9tab core runtime: instantiate build/9tab.wasm (or any build of the
+// kernel, lowered or wasm64: jit.mjs moduleIsMemory64), run its kernel
 // stacks with JSPI, and provide the clock, console and IRQ word (the
 // "Host interface" table of AGENTS.md).  No Node-only APIs: this file
 // runs unchanged in Node and in a browser Web Worker.
@@ -67,6 +68,7 @@ import { host9pImports } from "./host9p.mjs";
  * @property {() => void} stop  stop the instance at its next suspension
  * @property {{switches: number, started: number, freed: number, idles: number, yields: number, slices: number, events: Array<[string, number]>, ether: EtherCounters}} stats
  * @property {WebAssembly.Memory} memory
+ * @property {boolean} memory64  the module has a 64-bit memory (build/9tab64*.wasm), not a lowered one
  * @property {(x: number, y: number, buttons: number) => void} mouse  absolute mouse state (buttons: 1, 2, 4; 8, 16 scroll)
  * @property {(code: string, down: boolean) => boolean} key  a physical key (KeyboardEvent.code); false if it has no scancode
  * @property {(bytes: Uint8Array) => void} scancodes  raw PS/2 set 1 scancodes
@@ -74,7 +76,7 @@ import { host9pImports } from "./host9p.mjs";
  * @property {() => ({width: number, height: number, rgba: Uint8ClampedArray}|null)} framebuffer  a copy of the screen now
  */
 
-import { createJitHost } from "./jit.mjs";
+import { createJitHost, moduleIsMemory64 } from "./jit.mjs";
 import { scancodes as keyScancodes } from "./screen.mjs";
 
 const IRQ_CONS = 1 << 0;
@@ -568,10 +570,13 @@ export async function boot(opts) {
 	// a kernel linked with kwemu-jit.o imports its JIT host (AGENTS.md, "JIT host")
 	let ex = /** @type {any} */ (null);
 	let jit = null;
+	// the linker's wasm64 module or the same lowered to a 32-bit memory and table
+	const memory64 = moduleIsMemory64(module);
 	if (WebAssembly.Module.imports(module).some((i) => i.module === "unkernel")) {
 		jit = createJitHost({
 			memory: () => memory,
 			table: () => ex?.__indirect_function_table,
+			memory64: () => memory64,
 			enabled: !!opts.jit,
 		});
 		/** @type {any} */ (imports).unkernel = jit.imports;
@@ -649,5 +654,6 @@ export async function boot(opts) {
 			return { width: fb.width, height: fb.height, rgba };
 		},
 		jit: jit ? jit.stats : null,
+		memory64,
 	};
 }

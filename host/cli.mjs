@@ -27,6 +27,11 @@
 // over the hub server: the first node (with --root, default
 // build/root.tar.gz) serves the grid; cpu and term nodes boot from it.
 //
+// -w boots another kernel module, of either kind (the lowered
+// build/9tab*.wasm or the linker's wasm64 build/9tab64*.wasm; the host
+// tells them apart by the module, host/jit.mjs moduleIsMemory64), also
+// with --hub.
+//
 // --jit runs user code with kwemu's JIT (build/9tab-jit.wasm). A --hub
 // node does by default (host/node.mjs chooseKernel: the interpreter kernel
 // when the JIT cannot run here, with a line on stderr); --no-jit turns it

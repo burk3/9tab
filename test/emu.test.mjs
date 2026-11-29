@@ -13,6 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createJitHost } from "../host/jit.mjs";
 import { readWasm } from "./emu/wasmobj.mjs";
+import { findWasmOpt } from "../tools/getbinaryen.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const build = join(root, "build");
@@ -566,10 +567,15 @@ test("costs: kw_run round trip, kw_set_pgd, flushes, kw_cpu_init, stack depth", 
 
 // ---- upstream ------------------------------------------------------------------------
 
+// with the build's wasm-opt (tools/getbinaryen.mjs), so that its wasm32+jit
+// mode runs too: the JIT on a memory32 harness, lowered as the kernel is
 test("upstream A64 guests under the harness (emu/test/a64-test.mjs)", () => {
-  const p = spawnSync(process.execPath, [join(root, "emu", "test", "a64-test.mjs"), join(build, "emu-out")], { cwd: join(root, "emu"), encoding: "utf8" });
+  const wasmOpt = findWasmOpt(root);
+  const env = wasmOpt ? { ...process.env, WASM_OPT: wasmOpt } : process.env;
+  const p = spawnSync(process.execPath, [join(root, "emu", "test", "a64-test.mjs"), join(build, "emu-out")], { cwd: join(root, "emu"), encoding: "utf8", env });
   assert.equal(p.status, 0, p.stdout + p.stderr);
   assert.match(p.stdout, /ok {3}a64 wasm64\+jit\/thr\s+kbench/);
+  if (wasmOpt) assert.match(p.stdout, /ok {3}a64 wasm32\+jit\s+kbench/, p.stdout);
 });
 
 test("upstream unit tests (zig build test)", { skip: !process.env.EMU_UPSTREAM && "set EMU_UPSTREAM=1 (about 2 minutes)" }, () => {
