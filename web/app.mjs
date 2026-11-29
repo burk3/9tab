@@ -19,6 +19,7 @@ import { encodeQR, qrToSvg } from '../host/qr.mjs';
 import { randomMac, macToString } from '../host/ether.mjs';
 import { checkSupport, renderSupport } from './support.mjs';
 import { Console } from './console.mjs';
+import { clipView } from './clip.mjs';
 import { listGrids, getGrid, putGrid, deleteGrid, firstLock, firstRunning } from './stateidb.mjs';
 
 const app = /** @type {HTMLElement} */ (document.getElementById('app'));
@@ -247,7 +248,9 @@ async function runNode(p, fresh) {
 	}
 	const graphical = wantsScreen(p);
 	const scr = graphical ? screenView({ rawKeys: !!p.rawKeys }) : null;
-	const ui = nodeView(p, hub, fresh, scr, () => worker.postMessage({ t: 'export' }));
+	/* the node's snarf and this device's clipboard (web/clip.mjs) */
+	const clip = clipView({ send: (text) => worker.postMessage({ t: 'snarf', text }) });
+	const ui = nodeView(p, hub, fresh, scr, clip, () => worker.postMessage({ t: 'export' }));
 	app.replaceChildren(ui.root);
 	const cons = new Console(ui.consoleEl, { onInput: (d) => worker.postMessage({ t: 'input', data: d }) });
 	const device = describeDevice();
@@ -273,6 +276,9 @@ async function runNode(p, fresh) {
 			break;
 		case 'note':
 			cons.note(m.text);
+			break;
+		case 'snarf':
+			if (typeof m.text === 'string') clip.fromNode(m.text);
 			break;
 		case 'state':
 			setState(m.state, m.message ?? '');
@@ -422,15 +428,21 @@ async function runNode(p, fresh) {
  * @param {boolean} hub
  * @param {boolean} fresh
  * @param {import('./screen.mjs').ScreenView|null} scr  a terminal's screen
+ * @param {ReturnType<typeof clipView>} clip  the clipboard toggle and panel
  * @param {() => void} onExport  the first node's files as a .tar.gz
  */
-function nodeView(p, hub, fresh, scr, onExport) {
+function nodeView(p, hub, fresh, scr, clip, onExport) {
 	const consoleEl = h('section', { 'aria-label': scr ? 'Kernel log' : 'Console' });
 	/* a screen: the canvas, with the console as a log behind a toggle */
 	const logBtn = h('button', { type: 'button', class: 'logtoggle', 'aria-pressed': 'false', onclick: () => showLog(consoleEl.hidden) }, 'log');
 	const kbdBtn = h('button', { type: 'button', class: 'kbd', title: 'Bring up the keyboard', onclick: () => scr?.keyboard() }, 'keyboard');
 	const fullBtn = h('button', { type: 'button', title: 'Full screen; the page then takes keys such as Ctrl-W where the browser allows', onclick: full }, 'full screen');
-	const screenBar = scr ? h('div', { class: 'screenbar', role: 'toolbar', 'aria-label': 'Screen' }, logBtn, kbdBtn, fullBtn) : null;
+	const screenBar = scr ? h('div', { class: 'screenbar', role: 'toolbar', 'aria-label': 'Screen' }, logBtn, kbdBtn, fullBtn, clip.toggle)
+		: h('div', { class: 'screenbar', role: 'toolbar', 'aria-label': 'Console' }, clip.toggle);
+	/* the host clipboard goes to the node when the screen or the console is used (when that is silent) */
+	clip.watch(scr ? scr.root : consoleEl);
+	/* on a screen the panel lies over the canvas's top (web/style.css) */
+	if (scr) scr.root.prepend(clip.panel);
 	if (scr) {
 		consoleEl.hidden = true;
 		consoleEl.classList.add('log');
@@ -534,7 +546,7 @@ function nodeView(p, hub, fresh, scr, onExport) {
 			exportBtn)) : null;
 
 	const main = h('main', { class: 'node' + (fresh ? ' fresh' : '') },
-		h('div', { class: 'cpane' + (scr ? ' graphical' : '') }, screenBar, scr?.root, consoleEl, h('div', { class: 'status' }, kstate, counters)),
+		h('div', { class: 'cpane' + (scr ? ' graphical' : '') }, screenBar, !scr && clip.panel, scr?.root, consoleEl, h('div', { class: 'status' }, kstate, counters)),
 		h('aside', { class: 'side', 'aria-label': 'Grid' }, joinPanel, gridPanel, filesPanel));
 	joinPanel.querySelector('summary')?.addEventListener('click', () => main.classList.remove('fresh'));
 

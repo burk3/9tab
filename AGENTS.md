@@ -138,6 +138,22 @@ something it states, change the statement in the same piece of work.
   `keys=raw` sends every key as its scancode by `code` instead, characters
   too (kbdfs's US layout; programs reading `/dev/kbd` see every key's
   press and release).
+  Copy and paste: in the browser every node, with a screen or not, has
+  `#Z/snarf` as `/dev/snarf` (see "Host device `#Z`"), so rio's snarf
+  and paste (and `cat /dev/snarf`, `echo -n text >/dev/snarf` on a
+  console) use the page's clipboard; under the Node CLI there is none.
+  The worker holds the snarf text; the page (`web/clip.mjs`, logic
+  `ClipSync` in `host/clip.mjs`; details in `web/README.md` "Copy and
+  paste") writes the node's new text to the host clipboard at once, and
+  reads the host clipboard into the node on focus or a pointer down
+  only after the user turned that on with its "Paste from this device"
+  control and only while `clipboard-read` is `granted`. The `clipboard`
+  toggle's panel (a text box with the node's snarf, Give and Copy) is the
+  fallback and the whole path on plain http; the toggle says `text
+  waiting` when a write to the host clipboard was refused. The snarf
+  text never leaves the page, its worker and its kernel (no hub, URL,
+  log or console). A paste onto the canvas or the console's line is
+  still typed into the node as text.
 - **Boot keys** (`host/gridconf.mjs` `nodeConf`): every node gets
   `console=0 sysname= service= user=glenda` (a node with a screen: no
   `console=0`, so its kbdfs reads the keyboard, not the uart) and `nvram=#Z/nvram`, an nvram
@@ -359,6 +375,9 @@ Imports (module `9back`; all pointers `u32`, `ptr,len` name bytes in kernel memo
 | `host_nvram_size` | no | `() -> i32` | Length of the nvram blob (`boot({ nvram: Uint8Array })`), or -1 when the host supplied none. |
 | `host_nvram_read` | no | `(off: f64, ptr, len) -> i32` | Copy up to `len` bytes of the blob from offset `off` into the buffer; returns the count (0 at or past the end), -1 without a blob. |
 | `host_nvram_write` | no | `(off: f64, ptr, len) -> i32` | Copy up to `len` bytes from the buffer into the blob at `off` (never past its end; the blob does not grow); returns the count, -1 without a blob. The host's `Uint8Array` is changed in place. |
+| `host_snarf_size` | no | `() -> i32` | Length in bytes of the host's snarf text as UTF-8 now (`boot({ snarf })`), or -1 when the host supplied no snarf. |
+| `host_snarf_read` | no | `(off: f64, ptr, len) -> i32` | Copy up to `len` bytes of the snarf text (UTF-8) from offset `off` into the buffer; returns the count (0 at or past the end), -1 without a snarf. A read at offset 0 takes a new snapshot of the host's text (`snarf.get()`), and reads at other offsets copy from the latest snapshot, so one pass over the file from 0 is consistent. |
+| `host_snarf_write` | no | `(ptr, len) -> i32` | The buffer's `len` bytes are the new snarf text, whole (UTF-8; the host decodes it, a bad sequence becomes U+FFFD, and calls `snarf.set(text)`); returns 0, -1 without a snarf. |
 
 Exports:
 
@@ -385,6 +404,21 @@ owner's): reads and writes at any offset within the blob
 machine key from it. `#Z/pmctl` (write-only, the host owner's): `power off`
 halts (`host_exit(0)`); the root image's `cpurc.local`/`termrc.local` bind
 `#Z` after `/dev`, so stock `scram` (run by `fshalt`) finds `/dev/pmctl`.
+`#Z/snarf` (only when the host supplied a snarf, `boot({ snarf })`: a
+`SnarfLike` `{ get() -> string, set(text) }`; mode 0666, the host owner's)
+is the host's clipboard as `/dev/snarf`, as drawterm gives one: stock rio
+finds it there at start, writes its snarf buffer to it on its button-2
+snarf and cut, reads it back before every paste, and serves no
+`/dev/snarf` of its own, so a program in a window reads and writes
+`#Z/snarf` itself. A read at an offset returns the host's text (UTF-8) from
+that offset (`host_snarf_read`; a read at 0 takes the host's snapshot);
+its length in a stat is the text's now. What is written between an open
+for writing and its close is gathered in the kernel, at the offsets
+written, at most `Snarfmax` (1 MiB; a write past it fails with `read or
+write too large`, and that open then changes nothing), and handed to the
+host as one text at the close (`host_snarf_write`); an open for writing
+with no write changes nothing. Nothing sleeps: the host's text is always
+there, so `#Z/snarf` has no IRQ bit.
 
 Ethernet (`#l0`, `sys/src/9/wasm/etherwasm.c`; host side `boot({ ether })`
 in `host/kernel.mjs`, where `ether` is any ether port). IRQ bit 2: received

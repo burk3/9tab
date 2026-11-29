@@ -71,6 +71,8 @@ import { jitUnusable } from './jit.mjs';
  *   rebooting's message is 'kernel' (the kernel rebooted) or 'host' (the host booted it again, after a console line saying why)
  * @property {(ip: string) => void} [onAddress]
  * @property {import('./kernel.mjs').ScreenLike} [screen]  a terminal's screen (boot({ screen })): it runs rio
+ * @property {import('./host9p.mjs').SnarfLike} [snarf]  the node's snarf text, #Z/snarf (boot({ snarf })),
+ *   kept across kernel reboots
  */
 
 const enc = new TextEncoder();
@@ -204,13 +206,13 @@ export async function runNode(o) {
 			rootWatch?.reset();
 			o.port?.setHello?.({ boot: bootId() });
 			try {
-				k = await boot({ wasm, conf, fs, nvram, ether: o.port, screen: o.screen, jit, onConsole, onPanic: () => {} });
+				k = await boot({ wasm, conf, fs, nvram, ether: o.port, screen: o.screen, snarf: o.snarf, jit, onConsole, onPanic: () => {} });
 			} catch (e) {
 				if (!jit || !o.interpreter) throw e;
 				onConsole(enc.encode(`9back: the JIT kernel did not start (${/** @type {Error} */ (e)?.message ?? e}); running the interpreter kernel\n`));
 				wasm = await compiled(await o.interpreter());
 				jit = false;
-				k = await boot({ wasm, conf, fs, nvram, ether: o.port, screen: o.screen, jit, onConsole, onPanic: () => {} });
+				k = await boot({ wasm, conf, fs, nvram, ether: o.port, screen: o.screen, snarf: o.snarf, jit, onConsole, onPanic: () => {} });
 			}
 			if (stopped) k.stop();
 			state('running');

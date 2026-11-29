@@ -2,8 +2,8 @@
 /**
  * Host side of the kernel's host device `#Z` (AGENTS.md "Host
  * interface": host_9p_open/write/read/close, IRQ bit 1, and
- * host_nvram_size/read/write). Used by host/kernel.mjs for
- * `boot({ fs, nvram })`.
+ * host_nvram_size/read/write, host_snarf_size/read/write). Used by
+ * host/kernel.mjs for `boot({ fs, nvram, snarf })`.
  *
  * `fs` is an `Fs9p` (host/fs9p.mjs) or anything with
  * `connection() -> { request(Uint8Array) -> Uint8Array | Promise<Uint8Array|null> }`.
@@ -24,8 +24,18 @@
  * @property {() => FsConnection} connection
  */
 
+/**
+ * The host's snarf (clipboard) text behind #Z/snarf: `get` is the text
+ * now (a read at offset 0 takes it), `set` is called with the whole new
+ * text when the kernel closes a file it wrote.
+ * @typedef {object} SnarfLike
+ * @property {() => string} get
+ * @property {(text: string) => void} set
+ */
+
 const Rerror = 107;
 const utf8 = new TextEncoder();
+const utf8in = new TextDecoder();
 
 /**
  * An Rerror for the tag of `t` (for a server that threw instead of answering).
@@ -48,6 +58,7 @@ function rerror(t, e) {
  * @param {FsServer | null | undefined} fs
  * @param {object} env
  * @param {Uint8Array} [env.nvram]  #Z/nvram's contents, changed in place by writes
+ * @param {SnarfLike} [env.snarf]  #Z/snarf: the host's clipboard text
  * @param {() => Uint8Array} env.mem  current view of kernel memory
  * @param {() => void} env.raise  set IRQ bit 1 and wake the kernel
  * @param {(msg: string) => void} [env.warn]
@@ -57,6 +68,20 @@ export function host9pImports(fs, env) {
 	const conns = new Map();
 	let next = 0;
 	const warn = env.warn ?? ((m) => console.warn(m));
+	const snarf = env.snarf ?? null;
+	/** @type {Uint8Array | null} the snarf text as the last read at offset 0 found it */
+	let snap = null;
+	/* the UTF-8 of the host's text, made again only when the text changes */
+	let lastText = '', lastBytes = new Uint8Array(0);
+	/** @param {string} t */
+	const snarfBytes = (t) => {
+		if (typeof t !== 'string') t = '';
+		if (t !== lastText) {
+			lastText = t;
+			lastBytes = utf8.encode(t);
+		}
+		return lastBytes;
+	};
 
 	/**
 	 * @param {number} id
@@ -142,6 +167,31 @@ export function host9pImports(fs, env) {
 			const k = Math.min(n >>> 0, nv.length - off);
 			nv.set(env.mem().subarray(p >>> 0, (p >>> 0) + k), off);
 			return k;
+		},
+		host_snarf_size() {
+			return snarf ? snarfBytes(snarf.get()).length : -1;
+		},
+		/** @param {number} off @param {number} p @param {number} n */
+		host_snarf_read(off, p, n) {
+			if (!snarf) return -1;
+			/* a read at 0 takes the snapshot the reads after it come from */
+			if (off === 0 || snap === null) snap = snarfBytes(snarf.get());
+			if (!(off >= 0) || off >= snap.length) return 0;
+			const k = Math.min(n >>> 0, snap.length - off);
+			env.mem().set(snap.subarray(off, off + k), p >>> 0);
+			return k;
+		},
+		/** @param {number} p @param {number} n */
+		host_snarf_write(p, n) {
+			if (!snarf) return -1;
+			p >>>= 0;
+			const text = utf8in.decode(env.mem().subarray(p, p + (n >>> 0)));
+			try {
+				snarf.set(text);
+			} catch (e) {
+				warn(`host9p: snarf.set(): ${e && /** @type {any} */ (e).message || e}`);
+			}
+			return 0;
 		},
 		/** @param {number} id */
 		host_9p_close(id) {

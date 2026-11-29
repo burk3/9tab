@@ -259,6 +259,34 @@ textarea.kbdtext {
 	font-size: 16px;	/* no zoom-on-focus */
 	caret-color: transparent;
 }
+/* the node's snarf: a toggle in the bar, a text box under it */
+.screenbar .cliptoggle { margin-left: auto; }
+.screenbar .cliptoggle.open { background: var(--rule); color: var(--paper); }
+.screenbar .cliptoggle.waiting { background: var(--warn-bg); color: var(--warn); border-color: var(--warn); font-weight: 600; }
+.clippanel {
+	padding: .5rem .75rem .6rem;
+	background: var(--paper);
+	border-bottom: 1px solid var(--rule);
+}
+/* on a screen it lies over the canvas's top, which keeps its place and size */
+.screenbox .clippanel {
+	position: absolute; top: 0; left: 0; right: 0; z-index: 2;
+	max-height: 100%; overflow: auto;
+	box-shadow: 0 .3rem .8rem rgb(0 0 0 / .35);
+}
+.clippanel .fine { margin: 0 0 .4rem; }
+.cliptext {
+	display: block; width: 100%;
+	font: 14px/1.35 var(--mono);
+	color: var(--ink); background: var(--paper);
+	border: 1px solid var(--rule); border-radius: 0;
+	padding: .4rem .5rem;
+	resize: vertical;
+	min-height: 5rem; max-height: 40vh;
+}
+.cliprow { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; margin-top: .4rem; }
+.cliprow button { min-height: 1.9rem; padding: .1rem .6rem; font: 13px/1.3 var(--mono); }
+.clipstatus { color: var(--dim); font-size: .85rem; }
 .console.log .cin { display: none; }
 .console.log .out { height: calc(100dvh - 6.6rem); }
 
@@ -327,7 +355,8 @@ textarea.kbdtext {
 
 @media (pointer: coarse) {
 	button { min-height: 2.75rem; }
-	input[type="text"], .cin .line { font-size: 16px; }	/* no zoom-on-focus */
+	input[type="text"], .cin .line, .cliptext { font-size: 16px; }	/* no zoom-on-focus */
+	.cliprow button { min-height: 2.75rem; }
 	.console .text { font-size: 13px; }
 }
 

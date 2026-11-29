@@ -35,8 +35,10 @@ export class Node {
 	/**
 	 * @param {{ jit?: boolean, service?: 'cpu'|'terminal', nvram?: boolean, key?: string,
 	 *   conf?: string[], tree?: (tree: import('../../host/rootfs.mjs').Tree) => void,
-	 *   image?: boolean, root?: { tree: any, fs: any }, ether?: any, confText?: string, bootms?: number, wasm?: string }} [o]
-	 *   image false: no root of its own (a joining node; confText says how it boots); wasm: the kernel file
+	 *   image?: boolean, root?: { tree: any, fs: any }, ether?: any, confText?: string, bootms?: number, wasm?: string,
+	 *   snarf?: import('../../host/host9p.mjs').SnarfLike }} [o]
+	 *   image false: no root of its own (a joining node; confText says how it boots); wasm: the kernel file;
+	 *   snarf: the host's snarf behind #Z/snarf
 	 */
 	constructor(o = {}) {
 		this.o = o;
@@ -87,6 +89,7 @@ export class Node {
 			fs: inner ? counting : undefined,
 			nvram: this.nvram,
 			ether: o.ether,
+			snarf: o.snarf,
 			onConsole: (b) => {
 				this.text += this.dec.decode(b, { stream: true }).replaceAll("\r\n", "\n");
 				for (const w of this.waiters.splice(0)) w();
