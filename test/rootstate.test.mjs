@@ -239,7 +239,7 @@ describe("difference logic", () => {
 		ops.create(t1, "/usr/glenda/f2", "2\n");
 		await st.flush();
 		assert.equal(lines.length, 1);
-		assert.match(lines[0], /^9back: the grid's files are not being saved \(storage failing\); they live in this node's memory only$/);
+		assert.match(lines[0], /^9tab: the grid's files are not being saved \(storage failing\); they live in this node's memory only$/);
 		assert.equal(read(t1, "/usr/glenda/f2"), "2\n");
 		assert.ok(st.failing);
 		broken = false;
@@ -268,7 +268,7 @@ describe("difference logic", () => {
 });
 
 describe("directory store", () => {
-	const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "9back-state-"));
+	const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "9tab-state-"));
 
 	test("round trip through a directory, a leftover .tmp and a broken batch", async () => {
 		const dir = tmp();

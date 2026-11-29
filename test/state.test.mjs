@@ -4,7 +4,7 @@
 // (host/rootstate.mjs, host/statedir.mjs); every kind of change made from
 // rc, a halt, a boot on a fresh copy of the image and the same store; a
 // node killed two seconds after a write (cli.mjs --root --state); a store
-// that fails. Needs build/9back.wasm and build/root.tar.gz.
+// that fails. Needs build/9tab.wasm and build/root.tar.gz.
 
 import { test, describe, after } from "node:test";
 import assert from "node:assert/strict";
@@ -23,7 +23,7 @@ const skip = missing();
 const G = "statetest0000000000000A";
 const KEY = "state-test-key-0123456789";
 const dec = new TextDecoder();
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "9back-state-"));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "9tab-state-"));
 const dirs = [];
 after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
 
@@ -180,7 +180,7 @@ describe("the first node's tree persists", { skip: skip ?? false }, () => {
 			await new Promise((r) => setTimeout(r, 1500));
 			assert.equal(await n.run("echo two >/usr/glenda/f2; cat /usr/glenda/f1 /usr/glenda/f2"), "one\ntwo\n");
 			await new Promise((r) => setTimeout(r, 1500));
-			const said = n.text.match(/^9back: the grid's files are not being saved \(storage failing\); they live in this node's memory only$/gm) ?? [];
+			const said = n.text.match(/^9tab: the grid's files are not being saved \(storage failing\); they live in this node's memory only$/gm) ?? [];
 			assert.equal(said.length, 1, n.text.slice(-2000));
 			assert.equal(await n.run("ls /usr/glenda/f1 /usr/glenda/f2"), "/usr/glenda/f1\n/usr/glenda/f2\n");
 		} finally {

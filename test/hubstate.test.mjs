@@ -4,8 +4,8 @@
 // --role first --state dir) and a terminal that joins it; the first node
 // goes and comes back on the same state; the terminal boots again, gets
 // the address it had (dhcpd's leases are in the saved tree) and finds the
-// file it wrote before. Needs build/9back-jit.wasm (GRID_JIT=0:
-// build/9back.wasm) and build/root.tar.gz.
+// file it wrote before. Needs build/9tab-jit.wasm (GRID_JIT=0:
+// build/9tab.wasm) and build/root.tar.gz.
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -72,7 +72,7 @@ class ProcNode extends Node {
 describe("a grid's files survive its first node", { skip: skip ?? false }, () => {
 	let hub, url;
 	const nodes = [];
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "9back-hubstate-"));
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "9tab-hubstate-"));
 	before(async () => {
 		hub = createHub({ root: ROOT });
 		const { port } = await hub.listen(0, "127.0.0.1");

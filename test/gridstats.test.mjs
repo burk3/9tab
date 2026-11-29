@@ -9,8 +9,8 @@
 // within its bound; gridstats runs stats on the grid's nodes, follows a
 // cpu node that joins and one that leaves, and an interrupt or Delete
 // leaves no stats, no script and no mount behind. The screen is saved as
-// build/gridstats-screen.png. Needs build/9back-jit.wasm (SCREEN_JIT=0:
-// build/9back.wasm) and build/root.tar.gz.
+// build/gridstats-screen.png. Needs build/9tab-jit.wasm (SCREEN_JIT=0:
+// build/9tab.wasm) and build/root.tar.gz.
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";

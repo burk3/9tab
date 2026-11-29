@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Boot 9back under Node with the terminal as its console.
+// Boot 9tab under Node with the terminal as its console.
 //
 //	node host/cli.mjs [--jit] [-w kernel.wasm] [-c key=value]... [--conf file]
 //		[--root image.tar[.gz]] [--state dir] [--service cpu|terminal] [--key secret]
@@ -27,7 +27,7 @@
 // over the hub server: the first node (with --root, default
 // build/root.tar.gz) serves the grid; cpu and term nodes boot from it.
 //
-// --jit runs user code with kwemu's JIT (build/9back-jit.wasm). A --hub
+// --jit runs user code with kwemu's JIT (build/9tab-jit.wasm). A --hub
 // node does by default (host/node.mjs chooseKernel: the interpreter kernel
 // when the JIT cannot run here, with a line on stderr); --no-jit turns it
 // off.
@@ -80,7 +80,7 @@ for (let i = 0; i < args.length; i++) {
 	else usage();
 }
 /** @param {boolean} jit */
-const kernelPath = (jit) => path.join(ROOT, "build", jit ? "9back-jit.wasm" : "9back.wasm");
+const kernelPath = (jit) => path.join(ROOT, "build", jit ? "9tab-jit.wasm" : "9tab.wasm");
 /** @param {string} p */
 function readKernel(p) {
 	try {

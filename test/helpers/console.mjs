@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /**
- * A 9back node booted the stock way onto a root image (host/rootimage.mjs:
+ * A 9tab node booted the stock way onto a root image (host/rootimage.mjs:
  * nobootprompt=host, user glenda), its console driven like a person at a
  * serial terminal: kbdfs echoes what is typed, so run() types one command
  * line, waits for its echo, and returns what was printed after it up to
@@ -16,8 +16,8 @@ import { machineNvram, bootConf } from "../../host/rootimage.mjs";
 import { loadRootImageFile } from "../../host/rootdisk.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-export const WASM = path.join(ROOT, "build", "9back.wasm");
-export const WASMJIT = path.join(ROOT, "build", "9back-jit.wasm");
+export const WASM = path.join(ROOT, "build", "9tab.wasm");
+export const WASMJIT = path.join(ROOT, "build", "9tab-jit.wasm");
 export const IMAGE = path.join(ROOT, "build", "root.tar.gz");
 export const PROMPT = "9b% ";
 /** a terminal's shell prompt at the end of the console: glenda's profile names the node (`term-1% `) */

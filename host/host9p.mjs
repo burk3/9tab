@@ -54,7 +54,7 @@ function rerror(t, e) {
 }
 
 /**
- * The `9back` imports for `#Z`.
+ * The `9tab` imports for `#Z`.
  * @param {FsServer | null | undefined} fs
  * @param {object} env
  * @param {Uint8Array} [env.nvram]  #Z/nvram's contents, changed in place by writes

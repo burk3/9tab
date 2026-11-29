@@ -11,7 +11,7 @@
  *	node tools/mkpaqfs.mjs --ls file.paq     # the image's tree: mode uid gid size mtime path sha1
  *
  * Proto source paths: an absolute path (or a line without one) names a
- * file in the 9back system root (tools/rootsrc.mjs: the seed with root/
+ * file in the 9tab system root (tools/rootsrc.mjs: the seed with root/
  * applied), as `disk/mkfs -s /` takes them from the installed system; a
  * relative one is a host file relative to -C (default sys/src/9/wasm, the
  * kernel directory, as 9front's bootfs.proto is read from the kernel's).

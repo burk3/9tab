@@ -203,14 +203,14 @@ export function watchRootReset(port, onReset, o = {}) {
 }
 
 /** What the host prints on a joiner's console when the first node goes. */
-export const GONE = '\n9back: the first node has left the grid: programs that use the root will wait. If the same first node comes back, this node carries on; if a new one does, it boots again.\n';
+export const GONE = '\n9tab: the first node has left the grid: programs that use the root will wait. If the same first node comes back, this node carries on; if a new one does, it boots again.\n';
 /** ... when the same first node (the same kernel boot) is back */
-export const RETURNED = '\n9back: the first node is back: carrying on\n';
-export const BACK = '\n9back: the first node is back: booting again\n';
+export const RETURNED = '\n9tab: the first node is back: carrying on\n';
+export const BACK = '\n9tab: the first node is back: booting again\n';
 /** ... when this node's own link to the grid goes and comes back */
-export const LOST = '\n9back: this node has lost its connection to the grid: reconnecting\n';
-export const LINKED = '\n9back: this node is connected to the grid again\n';
+export const LOST = '\n9tab: this node has lost its connection to the grid: reconnecting\n';
+export const LINKED = '\n9tab: this node is connected to the grid again\n';
 /** ... when the first node's kernel is not the one this node's root came from */
-export const NEWFIRST = '\n9back: the first node has booted again: this node\'s root is gone; booting again\n';
+export const NEWFIRST = '\n9tab: the first node has booted again: this node\'s root is gone; booting again\n';
 /** ... when the first node reset this node's root connection */
-export const RESET = '\n9back: the first node has dropped this node\'s connection to the root: booting again\n';
+export const RESET = '\n9tab: the first node has dropped this node\'s connection to the root: booting again\n';

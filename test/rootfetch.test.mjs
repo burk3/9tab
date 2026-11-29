@@ -87,7 +87,7 @@ const img = tar([
 ]);
 const imgGz = gzip9(img);
 
-const dir = mkdtempSync(join(tmpdir(), '9back-rootfetch-'));
+const dir = mkdtempSync(join(tmpdir(), '9tab-rootfetch-'));
 for (const d of ['web', 'host', 'build']) mkdirSync(join(dir, d));
 writeFileSync(join(dir, 'build', 'root.tar'), img);
 writeFileSync(join(dir, 'build', 'root.tar.gz'), imgGz);

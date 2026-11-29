@@ -5,7 +5,7 @@
  * (web/node-worker.mjs), and the list of saved grids for the start page
  * (web/app.mjs). Works in a window and in a Worker.
  *
- * Database `9back`, version 1:
+ * Database `9tab`, version 1:
  *
  * - `grids`, keyed by grid id: `{ grid, key, name, mac, conf, created, used, size, count }`.
  *   The join key is the grid's secret; it is stored here (this origin,
@@ -19,13 +19,13 @@
  * deletions and the grid's `used`/`size`/`count`; it commits whole or not
  * at all (a full quota aborts it: QuotaExceededError).
  *
- * The lock `9back.first.<grid>` (Web Locks) is held by the page that runs
+ * The lock `9tab.first.<grid>` (Web Locks) is held by the page that runs
  * a grid's first node; `firstLock` takes it.
  *
  * @module stateidb
  */
 
-const DB = '9back';
+const DB = '9tab';
 const VERSION = 1;
 
 /** @type {Promise<IDBDatabase> | null} */
@@ -139,7 +139,7 @@ export function firstLock(grid, body, wait = 3000) {
 	return new Promise((resolve) => {
 		const ac = new AbortController();
 		const timer = setTimeout(() => ac.abort(), wait);
-		locks.request('9back.first.' + grid, { signal: ac.signal }, async () => {
+		locks.request('9tab.first.' + grid, { signal: ac.signal }, async () => {
 			clearTimeout(timer);
 			resolve(true);
 			await body();
@@ -152,7 +152,7 @@ export async function firstRunning(grid) {
 	const locks = /** @type {any} */ (globalThis.navigator)?.locks;
 	if (!locks?.query) return false;
 	const q = await locks.query();
-	return (q.held ?? []).some((l) => l.name === '9back.first.' + grid);
+	return (q.held ?? []).some((l) => l.name === '9tab.first.' + grid);
 }
 
 /** A StateStore for one saved grid's first node. */

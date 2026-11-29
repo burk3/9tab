@@ -252,8 +252,8 @@ let device = {};
  *   screen?: { width: number, height: number, canvas?: OffscreenCanvas } }} m
  */
 async function start(m) {
-	const wasmUrl = m.wasmUrl ?? new URL('../build/9back.wasm', import.meta.url).href;
-	const jitUrl = m.jitUrl ?? new URL('../build/9back-jit.wasm', import.meta.url).href;
+	const wasmUrl = m.wasmUrl ?? new URL('../build/9tab.wasm', import.meta.url).href;
+	const jitUrl = m.jitUrl ?? new URL('../build/9tab-jit.wasm', import.meta.url).href;
 	const rootUrl = m.rootUrl;
 	device = m.hello?.device ?? {};
 	/* a saved grid's first node: its tree in IndexedDB, its MAC from the grid's record */

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 /**
- * The 9back system root as a source of files: the 9front arm64 seed tar
+ * The 9tab system root as a source of files: the 9front arm64 seed tar
  * (vendor/seed) with the overlay directory `root/` applied: files that
- * 9back adds to the image or replaces in it, at their paths in the root
+ * 9tab adds to the image or replaces in it, at their paths in the root
  * (names escaped by tools/hostpath.mjs: root/arm64/bin/_aux is /arm64/bin/aux).
  * tools/mkseedroot.mjs makes the root image from it and tools/mkpaqfs.mjs
  * takes bootfs.paq's binaries from it (where 9front's mkfs takes them
@@ -15,7 +15,7 @@
  * with its parent's owner and group.  New members get the seed's newest
  * mtime, so the result does not depend on checkout times.
  *
- * The sources of 9back's own programs (SOURCES: files and directories of
+ * The sources of 9tab's own programs (SOURCES: files and directories of
  * this repository's sys/, at the same paths in the root) are added after
  * the overlay, with the attributes of new overlay members (each file 0664),
  * so that `cd /sys/src/cmd/mandel; mk install` rebuilds a program in the

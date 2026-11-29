@@ -5,7 +5,7 @@
 // ndb/query and rcpu on other nodes: a joiner whose hello comes only after
 // its kernel has booted (and so after its DHCP), two joiners racing, a
 // joiner's reboot, a joiner leaving and a new one coming, two nodes with
-// one name. Needs build/9back.wasm (or -jit) and build/root.tar.gz.
+// one name. Needs build/9tab.wasm (or -jit) and build/root.tar.gz.
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -162,7 +162,7 @@ describe("grid names on a loop hub", { skip: skip ?? false }, () => {
 		await e.start();
 		const ie = await e.ip();
 		const alias = `cpu-a-${e.r.port.mac[4].toString(16).padStart(2, "0")}${e.r.port.mac[5].toString(16).padStart(2, "0")}`;
-		assert.match(e.text, new RegExp(`9back: another node of the grid has the name cpu-a; the grid's ndb calls this node ${alias}\\n`));
+		assert.match(e.text, new RegExp(`9tab: another node of the grid has the name cpu-a; the grid's ndb calls this node ${alias}\\n`));
 		assert.doesNotMatch(a.text, /another node of the grid/);
 		// everyone else: cpu-a is still the first holder; the second answers to its alias
 		for (const from of [fsn, b]) {

@@ -4,7 +4,7 @@
 // 9front arm64 binaries from the image and the test programs of
 // test/guest, which the test puts in glenda's $home/bin/arm64 (bound on
 // /bin by her profile) in the host's tree before the boot (node --test).
-// Needs build/9back.wasm (node tools/build.mjs) and build/root.tar.gz
+// Needs build/9tab.wasm (node tools/build.mjs) and build/root.tar.gz
 // (node tools/mkseedroot.mjs).
 
 import { test, before, after, describe } from "node:test";

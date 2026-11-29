@@ -7,7 +7,7 @@
  * worker loads it before anything else.
  *
  * The manifest (build/root.files.txt beside build/root.tar.gz): a first
- * line `9back root files 1`, then one line per file,
+ * line `9tab root files 1`, then one line per file,
  * `<hash> <length> <mode> <mtime> <uid> <gid> <path>` (mode octal, the
  * 0777 bits; mtime seconds; path absolute, the rest of the line), sorted
  * by path. `hash` is the first HASHLEN hex digits of the content's
@@ -25,7 +25,7 @@ export const MANIFEST = 'root.files.txt';
 export const CONTENTS = 'rootfiles';
 /** Hex digits of SHA-256 that name a content (96 bits). */
 export const HASHLEN = 24;
-const MAGIC = '9back root files 1';
+const MAGIC = '9tab root files 1';
 
 /**
  * One manifest file.
@@ -69,7 +69,7 @@ export function formatManifest(entries) {
 export function parseManifest(text) {
 	const s = typeof text === 'string' ? text : new TextDecoder().decode(text);
 	const lines = s.split('\n');
-	if (lines[0] !== MAGIC) throw new Error('not a 9back root manifest');
+	if (lines[0] !== MAGIC) throw new Error('not a 9tab root manifest');
 	/** @type {ManifestEntry[]} */
 	const out = [];
 	const re = new RegExp(`^([0-9a-f]{${HASHLEN}}) (\\d+) ([0-7]+) (\\d+) (\\S+) (\\S+) (/.*)$`);

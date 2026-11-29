@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 /**
- * The 9back hub server: the static site plus one learning ethernet switch
+ * The 9tab hub server: the static site plus one learning ethernet switch
  * per grid, over WebSocket. Node only, no dependencies (RFC 6455 is
  * implemented here on node:http's `upgrade`).
  *
@@ -1005,7 +1005,7 @@ async function main(argv) {
 	const hub = createHub({ root: opts.root, precompress: true, log: (m) => process.stdout.write(m + '\n') });
 	await hub.listen(opts.port, opts.host);
 	const root = resolve(opts.root);
-	process.stdout.write(`9back hub: serving ${root}\n`);
+	process.stdout.write(`9tab hub: serving ${root}\n`);
 	if (!existsSync(join(root, 'web'))) process.stdout.write(`  (no ${join(root, 'web')} yet: only /host/, /build/ and the API work)\n`);
 	const urls = hub.urls();
 	for (const u of urls) process.stdout.write(`  ${u}\n`);

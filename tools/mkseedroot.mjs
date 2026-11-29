@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 /**
- * Make a 9back root image from the 9front arm64 seed tar.
+ * Make a 9tab root image from the 9front arm64 seed tar.
  *
  *   node tools/mkseedroot.mjs [--full] [--no-overlay] [--seed seed.tar] [--proto file] [-o out.tar[.gz]]
  *
@@ -12,11 +12,11 @@
  * host/rootfiles.mjs), and its content, named by its hash, in rootfiles/
  * beside it (`<2 hex>/<hash>`, each distinct content once; one already
  * there with its length is not written again). --full puts every member
- * in the image and writes no manifest. The overlay root/ (files 9back
+ * in the image and writes no manifest. The overlay root/ (files 9tab
  * adds or replaces; tools/rootsrc.mjs) is applied first and always
  * included; --no-overlay leaves it out.
- * The seed is --seed, else $SEED, else S:/src/9back/vendor/seed/9front-arm64.tar
- * (vendor/seed/9front-arm64.tar of the main checkout). Members keep
+ * The seed is --seed, else $SEED, else vendor/seed/9front-arm64.tar of
+ * this tree, else that of the main checkout. Members keep
  * the seed's modes, owners and mtimes (read and written with
  * host/tar.mjs). Output: -o, default build/root.tar.gz
  * (build/root-full.tar.gz with --full); a .gz name is gzip -9 with
@@ -36,18 +36,16 @@ import { tar } from '../host/tar.mjs';
 import { formatManifest, manifestName, HASHLEN, CONTENTS } from '../host/rootfiles.mjs';
 import { globRe } from './mkroot.mjs';
 import { loadRootSource } from './rootsrc.mjs';
+import { SEEDTAR } from './seedget.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-export const DEFAULT_SEED = 'S:/src/9back/vendor/seed/9front-arm64.tar';
+export const DEFAULT_SEED = join(ROOT, 'vendor', 'seed', '9front-arm64.tar');
 export const DEFAULT_PROTO = join(ROOT, 'tools', 'root.proto');
 
-/** The seed path: explicit, $SEED, the main checkout's vendor/, this tree's vendor/. */
+/** The seed path: explicit, $SEED, this tree's vendor/, the main checkout's vendor/ (tools/seedget.mjs SEEDTAR). */
 export function seedPath(explicit) {
 	if (explicit) return explicit;
-	if (process.env.SEED) return process.env.SEED;
-	const local = join(ROOT, 'vendor', 'seed', '9front-arm64.tar');
-	if (!existsSync(DEFAULT_SEED) && existsSync(local)) return local;
-	return DEFAULT_SEED;
+	return SEEDTAR;
 }
 
 /**

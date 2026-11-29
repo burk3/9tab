@@ -100,7 +100,7 @@ fn main{
 		unmount '#I' /net >[2]/dev/null
 
 		x=(/boot/factotum -n -sfactotum)
-		# 9back: the nvram's key on a terminal too, when there is one
+		# 9tab: the nvram's key on a terminal too, when there is one
 		if(~ $service cpu || ! ~ $#nvram 0)
 			x=($x -S)
 		if not
@@ -181,7 +181,7 @@ if(test -x /bin/aux/kbdfs){
 		a=/dev/eia^$a
 	aux/kbdfs -q -s cons $a
 
-	# 9back: the characters the host has (keys that type one, a phone's
+	# 9tab: the characters the host has (keys that type one, a phone's
 	# keyboard, a paste), as kbd(3) r and R messages, into kbdfs's kbdin
 	if(test -r /dev/kbdtext)
 		cat /dev/kbdtext >/dev/kbdin &
@@ -219,7 +219,7 @@ while(){
 	nobootprompt=()
 	rm -f /srv/^(cfs boot cs dns)
 
-	# 9back: an unattended node (bootretry=n) tries its method n times,
+	# 9tab: an unattended node (bootretry=n) tries its method n times,
 	# then says so and powers off rather than ask
 	if(! ~ $#bootretry 0 && ! ~ $#bootfirst 0){
 		tries=($tries x)

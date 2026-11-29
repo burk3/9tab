@@ -109,7 +109,7 @@ rootreset(void)
 	addrootdir("root");
 	addrootdir("srv");
 	addrootdir("shr");
-	addrootdir("tmp");	/* 9back: a ramfs until there is a root file system */
+	addrootdir("tmp");	/* 9tab: a ramfs until there is a root file system */
 }
 
 static Chan*

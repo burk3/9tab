@@ -10,15 +10,31 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { untar } from "../host/tar.mjs";
 import { encodePath } from "./hostpath.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const LOCALSEED = path.join(ROOT, "vendor", "seed", "9front-arm64.tar");
+
+/**
+ * The seed tar of the main checkout when this tree is a git worktree of it
+ * (`git rev-parse --git-common-dir`, as tools/p9vm.mjs finds the VM image),
+ * else null.
+ * @returns {string|null}
+ */
+export function mainSeed() {
+	const g = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: ROOT, encoding: "utf8" });
+	if (g.status !== 0 || !g.stdout.trim()) return null;
+	const p = path.join(path.dirname(g.stdout.trim()), "vendor", "seed", "9front-arm64.tar");
+	return path.resolve(p) !== path.resolve(LOCALSEED) && fs.existsSync(p) ? p : null;
+}
+
 /** The seed tar: $SEED, else this tree's vendor/seed, else the main checkout's (as tools/mkseedroot.mjs seedPath). */
 export const SEEDTAR = process.env.SEED
-	?? [path.join(ROOT, "vendor", "seed", "9front-arm64.tar"), "S:/src/9back/vendor/seed/9front-arm64.tar"].find((p) => fs.existsSync(p))
-	?? path.join(ROOT, "vendor", "seed", "9front-arm64.tar");
+	?? (fs.existsSync(LOCALSEED) ? LOCALSEED : mainSeed())
+	?? LOCALSEED;
 export const SEEDFS = path.join(ROOT, "build", "seedfs");
 
 /**

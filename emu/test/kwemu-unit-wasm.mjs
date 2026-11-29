@@ -24,7 +24,7 @@ const { instance } = await WebAssembly.instantiate(await readFile(process.argv[2
     },
   },
   unkernel: jit.imports,
-  // 9back: built for wasm64-wasi (Zig 0.17, emu/CHANGES.md); only a panic exits.
+  // 9tab: built for wasm64-wasi (Zig 0.17, emu/CHANGES.md); only a panic exits.
   wasi_snapshot_preview1: { proc_exit: (code) => { throw new Error(`proc_exit(${code})`); } },
 });
 mem = instance.exports.memory;

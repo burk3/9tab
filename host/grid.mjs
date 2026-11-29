@@ -6,7 +6,7 @@
  * host writes, before the first node boots and as nodes come and go:
  *
  * - `/adm/keys`: the auth server's key database, from the join key
- *   (host/authkeys.mjs gridSecrets: user glenda, authdom 9back), read by
+ *   (host/authkeys.mjs gridSecrets: user glenda, authdom 9tab), read by
  *   `auth/keyfs` with the machine key from the first node's nvram;
  * - `/cfg/<first node>/cpustart`: start ip/dhcpd with the grid's pool;
  * - `/lib/ndb/grid`: one `sys=` entry per node. The first node's is static
@@ -162,7 +162,7 @@ export function firstNode(tree, o) {
 	tree.mkdir(`/cfg/${o.name}`, { mode: 0o775, uid: 'sys', gid: 'sys' });
 	tree.writeFile(`/cfg/${o.name}/cpustart`, utf8.encode(
 		'#!/bin/rc\n' +
-		'# 9back (written by the host): the grid\'s DHCP server; joining nodes\n' +
+		'# 9tab (written by the host): the grid\'s DHCP server; joining nodes\n' +
 		'# get addresses from the pool (the host names them in /lib/ndb/grid)\n' +
 		`ip/dhcpd ${NET}.${POOL0} ${POOLN}\n` +
 		'# the root on 9fs (tcp564) for nodes booting with nobootprompt=tcp:\n' +
@@ -210,7 +210,7 @@ export function firstNode(tree, o) {
 		 * alias as its own name. Without it dhcpd names nobody, and a
 		 * node's own name is its boot sysname= whatever its entry says.
 		 */
-		let s = '# 9back: written by the first node\'s host, one entry per node in the grid;\n' +
+		let s = '# 9tab: written by the first node\'s host, one entry per node in the grid;\n' +
 			'# the first node\'s is static, the others have the address dhcpd gave them\n';
 		for (const [mac, n] of next)
 			s += mac === fmac

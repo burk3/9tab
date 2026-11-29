@@ -2,10 +2,10 @@
 #include "../port/portfns.h"
 
 /*
- * Host imports (module 9back, AGENTS.md "Host interface").
+ * Host imports (module 9tab, AGENTS.md "Host interface").
  * Pointers cross as u32.
  */
-#define HOSTIMPORT(n)	__attribute__((import_module("9back"), import_name(#n)))
+#define HOSTIMPORT(n)	__attribute__((import_module("9tab"), import_name(#n)))
 HOSTIMPORT(host_log)	void	host_log(u32int, u32int);
 HOSTIMPORT(host_panic)	void	host_panic(u32int, u32int);
 HOSTIMPORT(host_exit)	void	host_exit(int);

@@ -1,5 +1,5 @@
 #!/bin/rc
-# 9back: the grid's root for srvtls (bootargs=tls).  9front's tcp17020
+# 9tab: the grid's root for srvtls (bootargs=tls).  9front's tcp17020
 # relays to a file server on 9fs (tcp564); here the root is this node's
 # own /root (#Z on the first node), exported to the authenticated user
 # in that user's name space, as tcp17019 (rcpu) runs its commands.

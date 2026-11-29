@@ -350,7 +350,7 @@ export async function openState(tree, store, o = {}) {
 		records = await store.load();
 	} catch (e) {
 		failing = true;
-		onLine(`9back: the grid's files are not being saved (${why(e)}); they live in this node's memory only`);
+		onLine(`9tab: the grid's files are not being saved (${why(e)}); they live in this node's memory only`);
 	}
 	records = records.filter((r) => !exclude(r.path));
 	applyRecords(tree, base, records);
@@ -455,7 +455,7 @@ export async function openState(tree, store, o = {}) {
 			await store.commit({ put, del });
 		} catch (e) {
 			for (const p of paths) dirty.add(p);
-			if (!failing) onLine(`9back: the grid's files are not being saved (${why(e)}); they live in this node's memory only`);
+			if (!failing) onLine(`9tab: the grid's files are not being saved (${why(e)}); they live in this node's memory only`);
 			failing = true;
 			if (timer === null && !closed) timer = setTimeout(() => { timer = null; flush(); }, RETRYMS);
 			return;
@@ -469,7 +469,7 @@ export async function openState(tree, store, o = {}) {
 		stats.records = saved.size;
 		if (failing) {
 			failing = false;
-			onLine("9back: the grid's files are being saved again");
+			onLine("9tab: the grid's files are being saved again");
 		}
 	}
 

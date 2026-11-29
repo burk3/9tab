@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * grid: the nodes of a 9back grid, one row each, from /lib/ndb/grid
+ * grid: the nodes of a 9tab grid, one row each, from /lib/ndb/grid
  * (written by the first node's host as nodes come and go: sys=, ip=,
  * role=first|cpu|term).  Button 1 on a first or cpu row opens a rio
  * window with rcpu -h on that node; button 3 there gives a menu

@@ -24,7 +24,7 @@
  */
 
 /** localStorage key: the user turned on reading the host clipboard (this browser) */
-export const AUTOKEY = '9back.clipboard.read';
+export const AUTOKEY = '9tab.clipboard.read';
 
 /**
  * @typedef {object} ClipboardLike

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /**
- * The 9back site: the front door (web/index.html with no grid in the
+ * The 9tab site: the front door (web/index.html with no grid in the
  * fragment), the node view (index.html or join.html with a grid), and the
  * good-tab behaviour around it. One node per tab, run by
  * web/node-worker.mjs. A node's parameters are in the URL fragment
@@ -108,7 +108,7 @@ async function detectHub(grid) {
 
 /** @param {import('../host/gridconf.mjs').Fragment} f */
 async function landing(f) {
-	document.title = '9back';
+	document.title = '9tab';
 	const status = h('p', { class: 'checking' }, 'Checking this browser…');
 	const start = h('button', { class: 'primary', type: 'button', disabled: true }, 'Start a grid');
 	const saved = h('section', { class: 'savedgrids' });
@@ -116,11 +116,11 @@ async function landing(f) {
 		? h('p', { class: 'warn', role: 'alert' }, `The link's ${f.errors.join(', ')} ${f.errors.length > 1 ? 'are' : 'is'} not valid, so no grid was joined.`)
 		: null;
 	const view = h('main', { class: 'door' },
-		h('header', { class: 'tag' }, h('span', { class: 'brand' }, '9back')),
+		h('header', { class: 'tag' }, h('span', { class: 'brand' }, '9tab')),
 		h('section', { class: 'body', 'aria-labelledby': 'door-h' },
 			h('h1', { id: 'door-h' }, 'Plan 9 in a tab'),
 			errs,
-			h('p', {}, '9back is the 9front kernel compiled to WebAssembly. Each browser tab is one Plan 9 machine.'),
+			h('p', {}, '9tab is the 9front kernel compiled to WebAssembly. Each browser tab is one Plan 9 machine.'),
 			h('p', {}, 'Start a grid and this tab becomes its first node: the file server, auth server and DHCP server '
 				+ 'for every node that joins. Other tabs, laptops and phones join by opening a link or scanning its QR code; '
 				+ 'the hub server only switches their ethernet frames. The cluster lives in the tabs.'),
@@ -203,10 +203,10 @@ async function landing(f) {
 
 /** @param {string} text */
 function joinProblem(text) {
-	document.title = '9back';
+	document.title = '9tab';
 	const home = new URL('./', location.href).href;
 	app.replaceChildren(h('main', { class: 'door' },
-		h('header', { class: 'tag' }, h('span', { class: 'brand' }, '9back')),
+		h('header', { class: 'tag' }, h('span', { class: 'brand' }, '9tab')),
 		h('section', { class: 'body' },
 			h('h1', {}, 'This join link is incomplete'),
 			h('p', {}, text),
@@ -221,20 +221,20 @@ function joinProblem(text) {
  * @param {boolean} fresh  this tab just created the grid
  */
 async function runNode(p, fresh) {
-	document.title = `${p.name} · 9back`;
-	app.replaceChildren(h('main', { class: 'door' }, h('header', { class: 'tag' }, h('span', { class: 'brand' }, '9back')),
+	document.title = `${p.name} · 9tab`;
+	app.replaceChildren(h('main', { class: 'door' }, h('header', { class: 'tag' }, h('span', { class: 'brand' }, '9tab')),
 		h('section', { class: 'body' }, h('p', { class: 'checking' }, 'Checking this browser…'))));
 	const [rep, hub] = await Promise.all([checkSupport({ first: p.role === 'first' }), detectHub(p.grid)]);
 	if (!rep.ok) {
-		app.replaceChildren(h('main', { class: 'door' }, h('header', { class: 'tag' }, h('span', { class: 'brand' }, '9back')),
+		app.replaceChildren(h('main', { class: 'door' }, h('header', { class: 'tag' }, h('span', { class: 'brand' }, '9tab')),
 			h('section', { class: 'body' }, renderSupport(rep))));
 		return;
 	}
 	if (p.role === 'first') {
 		// one first node per grid in this browser: the lock is held while this page lives
 		if (!(await firstLock(p.grid, () => new Promise(() => {})))) {
-			document.title = '9back';
-			app.replaceChildren(h('main', { class: 'door' }, h('header', { class: 'tag' }, h('span', { class: 'brand' }, '9back')),
+			document.title = '9tab';
+			app.replaceChildren(h('main', { class: 'door' }, h('header', { class: 'tag' }, h('span', { class: 'brand' }, '9tab')),
 				h('section', { class: 'body' },
 					h('h1', {}, 'This grid is already running'),
 					h('p', {}, `The first node of grid ${shortGrid(p.grid)} is running in another tab of this browser. `
@@ -258,7 +258,7 @@ async function runNode(p, fresh) {
 	/** the downloads' progress texts, by what */
 	const dl = { kernel: '', root: '' };
 
-	const worker = new Worker(new URL('node-worker.mjs', import.meta.url), { type: 'module', name: `9back ${p.name}` });
+	const worker = new Worker(new URL('node-worker.mjs', import.meta.url), { type: 'module', name: `9tab ${p.name}` });
 	worker.onerror = (e) => {
 		e.preventDefault?.();
 		setState('failed', 'the node worker did not start' + (e.message ? ': ' + e.message : ''));
@@ -311,13 +311,13 @@ async function runNode(p, fresh) {
 		case 'export': {
 			ui.exported();
 			if (m.error) {
-				cons.note('9back: the export failed: ' + m.error);
+				cons.note('9tab: the export failed: ' + m.error);
 				break;
 			}
-			cons.note(`9back: exported the grid's own files: ${m.files ?? 0} files that differ from the root image`
+			cons.note(`9tab: exported the grid's own files: ${m.files ?? 0} files that differ from the root image`
 				+ (m.gone ? ` (${m.gone} of the image's removed, which a tar cannot say)` : ''));
 			const url = URL.createObjectURL(new Blob([m.data], { type: 'application/gzip' }));
-			const a = h('a', { href: url, download: `9back-${p.name}-${shortGrid(p.grid)}.tar.gz` });
+			const a = h('a', { href: url, download: `9tab-${p.name}-${shortGrid(p.grid)}.tar.gz` });
 			document.body.append(a);
 			a.click();
 			a.remove();
@@ -335,7 +335,7 @@ async function runNode(p, fresh) {
 		hello: { name: p.name, role: p.role, device },
 		screen,
 	}, screen?.canvas ? [screen.canvas] : []);
-	cons.note(`9back: node ${p.name} (${ROLE_LABEL[p.role]}) in grid ${shortGrid(p.grid)}, `
+	cons.note(`9tab: node ${p.name} (${ROLE_LABEL[p.role]}) in grid ${shortGrid(p.grid)}, `
 		+ (hub ? 'over the hub server' : 'this browser only (no hub server)')
 		+ (screen ? `; screen ${screen.width}×${screen.height}` : ''));
 	ui.setNet(hub, 'connecting');
@@ -352,7 +352,7 @@ async function runNode(p, fresh) {
 		ui.kstate.textContent = 'kernel ' + text + (msg ? ': ' + msg : '');
 		ui.kstate.dataset.state = s;
 		if (s === 'panicked' || s === 'trapped' || s === 'failed') {
-			cons.note(`9back: kernel ${text}${msg ? ': ' + msg : ''}`);
+			cons.note(`9tab: kernel ${text}${msg ? ': ' + msg : ''}`);
 			/* nothing on the screen says why: show the log */
 			if (scr) ui.showLog(true);
 		}
@@ -405,7 +405,7 @@ async function runNode(p, fresh) {
 		// the worker may be gone before it says bye: on BroadcastChannel, say it for it
 		if (!hub && st.portId) {
 			try {
-				const bc = new BroadcastChannel('9back.grid.' + p.grid);
+				const bc = new BroadcastChannel('9tab.grid.' + p.grid);
 				bc.postMessage({ t: 'bye', id: st.portId });
 				bc.close();
 			} catch {}
@@ -552,7 +552,7 @@ function nodeView(p, hub, fresh, scr, clip, onExport) {
 
 	const root = h('div', { class: 'nodeview' },
 		h('header', { class: 'tag' },
-			h('span', { class: 'brand' }, '9back'),
+			h('span', { class: 'brand' }, '9tab'),
 			h('span', { class: 'who' }, h('b', {}, p.name), ' ', ROLE_LABEL[p.role]),
 			h('span', { class: 'gridid', title: 'grid id ' + p.grid }, 'grid ' + shortGrid(p.grid))),
 		notice,

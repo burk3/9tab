@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: MIT
 /*
  * A tiny wasm64 "kernel" around kwemu for test/emu.test.mjs, built the way
- * 9back's kernel is (zig cc, wasm64-freestanding, bulk memory, sign-ext,
+ * 9tab's kernel is (zig cc, wasm64-freestanding, bulk memory, sign-ext,
  * nontrapping-fptoint, mutable globals, wasm exception handling with LLVM's
  * setjmp/longjmp lowering) and linked against build/kwemu.o or
  * build/kwemu-jit.o (tools/build-emu.mjs).
  *
- * Physical = linear address (phys_base 0), as in 9back. Two address spaces
+ * Physical = linear address (phys_base 0), as in 9tab. Two address spaces
  * (Sv48 page tables per kw_emu.h), two register sets. The JavaScript test
  * builds mappings and drives kw_run itself through the k_* exports, or
  * calls k_loop, a service loop with demand paging and the A/D protocol.
  * Pointers and guest addresses cross as u64 (BigInt): this is a test
- * module, not 9back.wasm's host interface.
+ * module, not 9tab.wasm's host interface.
  */
 #include <stdint.h>
 #include <stddef.h>

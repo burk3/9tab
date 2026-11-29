@@ -83,10 +83,10 @@ describe('manifest and contents', () => {
 		const b = te.encode('hello\n');
 		const e = entry('/lib/a b', b, { mode: 0o755, uid: 'glenda', gid: 'sys', mtime: 1234 });
 		const m = formatManifest([e]);
-		assert.match(m, /^9back root files 1\n[0-9a-f]{24} 6 755 1234 glenda sys \/lib\/a b\n$/);
+		assert.match(m, /^9tab root files 1\n[0-9a-f]{24} 6 755 1234 glenda sys \/lib\/a b\n$/);
 		assert.deepEqual(parseManifest(m), [e]);
 		assert.deepEqual(parseManifest(te.encode(m)), [e]);
-		assert.throws(() => parseManifest('something else\n'), /not a 9back root manifest/);
+		assert.throws(() => parseManifest('something else\n'), /not a 9tab root manifest/);
 		assert.equal(contentPath(e.hash), `rootfiles/${e.hash.slice(0, 2)}/${e.hash}`);
 		assert.equal(checkContent(e, b, null), b);
 		assert.throws(() => checkContent(e, te.encode('hello'), null), /it has 5 bytes, not 6/);
@@ -213,11 +213,11 @@ describe('the site loader', () => {
 		site.down = true;
 		await assert.rejects(cat(c, '/lib/b'), (e) => e instanceof P9Error && /cannot fetch it from the site: fetch failed/.test(e.message));
 		await assert.rejects(cat(c, '/lib/c'), P9Error);
-		assert.deepEqual(lines, ['9back: cannot fetch /lib/b from the site (fetch failed)']);
+		assert.deepEqual(lines, ['9tab: cannot fetch /lib/b from the site (fetch failed)']);
 		assert.ok(img.tree.walk('/lib/b').lazy, 'still lazy');
 		site.down = false;
 		assert.equal(await cat(c, '/lib/b'), 'bbb\n');
-		assert.deepEqual(lines.slice(1), ['9back: files are fetched from the site again']);
+		assert.deepEqual(lines.slice(1), ['9tab: files are fetched from the site again']);
 		/* a wrong content is an error, never the file */
 		site.corrupt.add(f.entries[2].hash);
 		await assert.rejects(cat(c, '/lib/c'), (e) => /not the one listed/.test(e.message));
@@ -368,7 +368,7 @@ describe('persistence over lazy files', () => {
 
 describe('the hub serves the content directory', () => {
 	test('immutable, compressed whatever the name, ranges, 304; the encodings cache is bounded; the event loop stays free', async (t) => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), '9back-rootfiles-'));
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), '9tab-rootfiles-'));
 		t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 		for (const d of ['web', 'host', 'build']) fs.mkdirSync(path.join(dir, d), { recursive: true });
 		const files = [];

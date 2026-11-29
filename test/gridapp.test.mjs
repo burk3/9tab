@@ -7,8 +7,8 @@
 // row opens a rio window with rcpu on that node, proved by what the shell
 // in it writes into the shared root; the node leaving takes its row away;
 // a narrower window redraws. The screen is saved as build/grid-screen.png
-// (and grid-screen-narrow.png). Needs build/9back-jit.wasm (SCREEN_JIT=0:
-// build/9back.wasm) and build/root.tar.gz.
+// (and grid-screen-narrow.png). Needs build/9tab-jit.wasm (SCREEN_JIT=0:
+// build/9tab.wasm) and build/root.tar.gz.
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";

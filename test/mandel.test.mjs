@@ -9,7 +9,7 @@
 // computed tiles, and a cpu node killed in the middle of a render does
 // not stop it. Saves the screen mid-render and finished as
 // build/mandel-mid.png and build/mandel-done.png. Needs
-// build/9back-jit.wasm (MANDEL_JIT=0: build/9back.wasm) and
+// build/9tab-jit.wasm (MANDEL_JIT=0: build/9tab.wasm) and
 // build/root.tar.gz.
 
 import { test, describe, before, after } from "node:test";

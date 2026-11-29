@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The sources of 9back's own programs in the grid's root (node --test).
+// The sources of 9tab's own programs in the grid's root (node --test).
 // Without a kernel: every source sys/src/9/boot/BINARIES lists for a
 // binary of the overlay is in the built root (build/root.tar.gz with its
 // manifest) at its Plan 9 path with that hash, and is a manifest file
@@ -9,7 +9,7 @@
 // /sys/src/cmd/mandel, /sys/src/cmd/grid and /sys/src/cmd/aux/kbdfs
 // builds the checked-in binary byte for byte; `mk install` installs it;
 // an edited source builds and installs a program that runs with the
-// edit. Needs build/9back-jit.wasm (ROOTSRC_JIT=0: build/9back.wasm) and
+// edit. Needs build/9tab-jit.wasm (ROOTSRC_JIT=0: build/9tab.wasm) and
 // build/root.tar.gz with its manifest (node tools/mkseedroot.mjs).
 
 import { test, describe, before, after } from "node:test";

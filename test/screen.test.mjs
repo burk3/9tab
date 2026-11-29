@@ -8,7 +8,7 @@
 // #b/kbdtext into kbdfs's kbdin), the mouse (rio's button 3 menu), the
 // cursor (rio's sweep cursor reaches the host). Then a grid terminal
 // with a screen, and a kernel booted without one, which has no #i, #m
-// or #b. Needs build/9back-jit.wasm (SCREEN_JIT=0: build/9back.wasm) and
+// or #b. Needs build/9tab-jit.wasm (SCREEN_JIT=0: build/9tab.wasm) and
 // build/root.tar.gz.
 
 import { test, describe, before, after } from "node:test";

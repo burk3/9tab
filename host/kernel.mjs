@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The 9back core runtime: instantiate build/9back.wasm, run its kernel
+// The 9tab core runtime: instantiate build/9tab.wasm, run its kernel
 // stacks with JSPI, and provide the clock, console and IRQ word (the
 // "Host interface" table of AGENTS.md).  No Node-only APIs: this file
 // runs unchanged in Node and in a browser Web Worker.
@@ -13,7 +13,7 @@ import { host9pImports } from "./host9p.mjs";
  * @property {(bytes: Uint8Array) => void} [onConsole]  console output
  * @property {(message: string) => void} [onPanic]  the kernel's panic message
  * @property {boolean} [jit]  run user code with kwemu's JIT tier; needs the
- *   kernel built with it (build/9back-jit.wasm); off by default
+ *   kernel built with it (build/9tab-jit.wasm); off by default
  * @property {import("./host9p.mjs").FsServer} [fs]  the 9P file server behind #Z (an Fs9p)
  * @property {Uint8Array} [nvram]  the machine's nvram, #Z/nvram (absent if not given);
  *   kernel writes change it in place, so a reboot with the same array keeps them
@@ -163,7 +163,7 @@ async function compile(wasm) {
  */
 export async function boot(opts) {
 	if (!haveJSPI())
-		throw new Error("9back needs WebAssembly JSPI (WebAssembly.Suspending and WebAssembly.promising); this engine does not have it");
+		throw new Error("9tab needs WebAssembly JSPI (WebAssembly.Suspending and WebAssembly.promising); this engine does not have it");
 	const module = await compile(opts.wasm);
 	const enc = new TextEncoder();
 	const dec = new TextDecoder();
@@ -390,7 +390,7 @@ export async function boot(opts) {
 	}
 
 	const imports = {
-		"9back": {
+		"9tab": {
 			host_log(p, n) {
 				if (n > 0) onConsole(bytes(p, n));
 			},
@@ -576,7 +576,7 @@ export async function boot(opts) {
 		});
 		/** @type {any} */ (imports).unkernel = jit.imports;
 	} else if (opts.jit)
-		throw new Error("boot({ jit: true }) needs the kernel built with kwemu's JIT (build/9back-jit.wasm)");
+		throw new Error("boot({ jit: true }) needs the kernel built with kwemu's JIT (build/9tab-jit.wasm)");
 	const instance = await WebAssembly.instantiate(module, imports);
 	ex = /** @type {any} */ (instance.exports);
 	memory = ex.memory;

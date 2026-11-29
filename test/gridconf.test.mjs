@@ -89,8 +89,8 @@ test('joinUrl: hub and static layouts; key only after #', () => {
 	assert.equal(u, `http://10.0.0.5:8080/join#grid=${G}&key=${K}&role=cpu`);
 	const url = new URL(u);
 	assert.ok(!url.pathname.includes(K) && !url.search.includes(K));
-	assert.equal(joinUrl('https://example.org/9back/web/', { grid: G, key: K, role: 'term' }, 'join.html'),
-		`https://example.org/9back/web/join.html#grid=${G}&key=${K}&role=term`);
+	assert.equal(joinUrl('https://example.org/9tab/web/', { grid: G, key: K, role: 'term' }, 'join.html'),
+		`https://example.org/9tab/web/join.html#grid=${G}&key=${K}&role=term`);
 	assert.equal(joinUrl('http://h:1/', { grid: G, key: K, role: 'term' }), `http://h:1/join#grid=${G}&key=${K}&role=term`);
 	assert.throws(() => joinUrl('http://h', { grid: G, key: K, role: 'first' }), TypeError);
 	assert.throws(() => joinUrl('http://h', { grid: 'x', key: K, role: 'cpu' }), TypeError);

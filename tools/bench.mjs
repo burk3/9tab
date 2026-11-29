@@ -4,7 +4,7 @@
 //	node tools/bench.mjs [--runs N] [--kernel interp|jit|both] [--only sys,tcp,tls] [name=prefix]...
 //
 // A variant name=prefix boots prefix.wasm (interpreter) or prefix-jit.wasm
-// (kwemu's JIT); the default is current=build/9back.  Every measurement
+// (kwemu's JIT); the default is current=build/9tab.  Every measurement
 // runs in a fresh Node process; the variants take turns within each round,
 // so drift in the machine hits them alike.  Medians are printed at the end.
 //
@@ -55,7 +55,7 @@ async function main() {
 		else if (/^[\w.-]+=/.test(a)) { const [n, p] = a.split("="); variants.push({ name: n, prefix: p }); }
 		else throw new Error(`bench: unknown argument ${a}`);
 	}
-	if (!variants.length) variants.push({ name: "current", prefix: "build/9back" });
+	if (!variants.length) variants.push({ name: "current", prefix: "build/9tab" });
 	const results = {};
 	for (const kernel of kernels)
 		for (const bench of only) {

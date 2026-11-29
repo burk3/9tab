@@ -3,7 +3,7 @@
 // libsec known answers, devtls between kernel conversations, devcap; then
 // the kernel's console oracle cross-checked against node:crypto on random
 // inputs, and devtls records exchanged with a TLS 1.2 record layer written
-// here on node:crypto (node --test).  Needs build/9back.wasm.
+// here on node:crypto (node --test).  Needs build/9tab.wasm.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { boot } from "../host/kernel.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WASM = path.join(ROOT, "build", "9back.wasm");
+const WASM = path.join(ROOT, "build", "9tab.wasm");
 const P = "selftestsec: ";
 /** Console lines longer than this are sent in pieces joined by "\\\n" (the uart queue is 8 KiB). */
 const PIECE = 3000;

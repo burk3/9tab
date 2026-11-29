@@ -4,7 +4,7 @@
 // way ip/ipconfig does, and run sys/src/9/wasm/selftestip.c (ARP, ICMP
 // and ICMPv6 echo, UDP, TCP clean and lossy, short TCP calls, IL, no
 // leaked conversations).  Then both must idle.
-// Needs build/9back.wasm (node tools/build.mjs).
+// Needs build/9tab.wasm (node tools/build.mjs).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,7 +15,7 @@ import { boot } from "../host/kernel.mjs";
 import { createLoopHub } from "../host/ether.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WASM = path.join(ROOT, "build", "9back.wasm");
+const WASM = path.join(ROOT, "build", "9tab.wasm");
 /** with no root and no nobootprompt, bootrc asks for the boot method (and waits there) */
 const ASKED = (s) => /bootargs is \([^)]*\)\[\] $/.test(s);
 const IDLEMS = 2000;

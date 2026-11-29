@@ -4,7 +4,7 @@
 // (ip/ipconfig, ip/ping, aux/listen1) and a TCP call dialled from rc
 // through /net/tcp/clone (node --test).  The programs come from the seed
 // tar (vendor/seed) and are served behind #Z, so the kernel's #/boot
-// stays as it is.  Needs build/9back.wasm (node tools/build.mjs).
+// stays as it is.  Needs build/9tab.wasm (node tools/build.mjs).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -18,7 +18,7 @@ import { Tree } from "../host/rootfs.mjs";
 import { seedget, SEEDTAR } from "../tools/seedget.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WASM = path.join(ROOT, "build", "9back.wasm");
+const WASM = path.join(ROOT, "build", "9tab.wasm");
 const PROMPT = "% ";
 /** served at /bin/... behind #Z */
 const BINS = ["ip/ipconfig", "ip/ping", "aux/listen1", "read", "wc", "cmp", "ramfs"];

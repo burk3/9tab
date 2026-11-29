@@ -2,7 +2,7 @@
 // The grid as phones and tabs make it: each node its own Node process
 // (node host/cli.mjs --hub ..., host/node.mjs, as a tab's worker runs it),
 // joined through a real server/hub.mjs WebSocket switch (node --test).
-// Needs build/9back.wasm and build/root.tar.gz.
+// Needs build/9tab.wasm and build/root.tar.gz.
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";

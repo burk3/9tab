@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// kwemu as 9back links and drives it: the C test kernel (test/emu/kernel.c,
+// kwemu as 9tab links and drives it: the C test kernel (test/emu/kernel.c,
 // linked against build/kwemu.o and build/kwemu-jit.o by tools/build-emu.mjs)
 // builds Sv48 page tables per kw_emu.h and runs the AArch64 cases of
 // test/emu/guest.S with kw_run, servicing events from JavaScript. Also runs

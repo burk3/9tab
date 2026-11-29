@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The host 9P channel device #Z, driven by the kernel's own mount
 // machinery (sys/src/9/wasm/selftest9p.c, boot key selftest9p) against
-// a host tree populated here (node --test). Needs build/9back.wasm.
+// a host tree populated here (node --test). Needs build/9tab.wasm.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -17,7 +17,7 @@ import { gunzipMaybe } from "../host/tar.mjs";
 import { mkseedroot, seedPath } from "../tools/mkseedroot.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WASM = path.join(ROOT, "build", "9back.wasm");
+const WASM = path.join(ROOT, "build", "9tab.wasm");
 const enc = new TextEncoder();
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
 

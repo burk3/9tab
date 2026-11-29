@@ -6,7 +6,7 @@
  * #/boot linked in by build/gen/bootfs.S (bootfs.paq among them), found by
  * their contents.
  *
- *	node tools/wasmsections.mjs [build/9back.wasm ...] [--no-boot]
+ *	node tools/wasmsections.mjs [build/9tab.wasm ...] [--no-boot]
  *
  * @module wasmsections
  */
@@ -152,7 +152,7 @@ function main() {
 	const args = process.argv.slice(2);
 	const boot = !args.includes("--no-boot");
 	let files = args.filter((a) => !a.startsWith("--"));
-	if (!files.length) files = ["build/9back.wasm", "build/9back-jit.wasm"].map((f) => path.join(ROOT, f)).filter((f) => fs.existsSync(f));
+	if (!files.length) files = ["build/9tab.wasm", "build/9tab-jit.wasm"].map((f) => path.join(ROOT, f)).filter((f) => fs.existsSync(f));
 	for (const f of files) report(f, { boot });
 }
 

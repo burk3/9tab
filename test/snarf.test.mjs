@@ -8,7 +8,7 @@
 // give the host's text, a window's write reaches the host: rio serves no
 // /dev/snarf of its own when it found one), then the page's logic
 // (host/clip.mjs: the permission gate, the refusal fallback). Needs
-// build/9back-jit.wasm (SNARF_JIT=0: build/9back.wasm) and build/root.tar.gz.
+// build/9tab-jit.wasm (SNARF_JIT=0: build/9tab.wasm) and build/root.tar.gz.
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";

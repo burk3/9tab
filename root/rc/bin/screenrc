@@ -35,7 +35,7 @@ if(test -f /dev/vgactl || bind -a '#v' /dev >[2] /dev/null){
 	}
 }
 
-# 9back: quiet without a screen (no #i, no #m)
+# 9tab: quiet without a screen (no #i, no #m)
 if(! test -d /dev/draw)
 	bind -qa '#i' /dev
 

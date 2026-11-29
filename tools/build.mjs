@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Build build/9back.wasm: the 9front kernel (sys/), its libc/libsec
+// Build build/9tab.wasm: the 9front kernel (sys/), its libc/libsec
 // subset and the wasm architecture, compiled with `zig cc` for
 // wasm64-freestanding and linked with zig's wasm-ld.
 //
@@ -29,11 +29,11 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BUILD = path.join(ROOT, "build");
 const OBJ = path.join(BUILD, "obj");
 const GEN = path.join(BUILD, "gen");
-const OUT = path.join(BUILD, "9back.wasm");
-const OUTJIT = path.join(BUILD, "9back-jit.wasm");
+const OUT = path.join(BUILD, "9tab.wasm");
+const OUTJIT = path.join(BUILD, "9tab-jit.wasm");
 
 /** The kernel configuration (9front conf syntax). */
-const CONF = "9back";
+const CONF = "9tab";
 const ARCH = "sys/src/9/wasm";
 const PORT = "sys/src/9/port";
 const IP = "sys/src/9/ip";

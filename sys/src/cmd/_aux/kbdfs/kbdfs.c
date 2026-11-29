@@ -1170,7 +1170,7 @@ ctlproc(void *)
 				break;
 			}
 			/*
-			 * 9back: a blocking send.  lineproc always comes back to
+			 * 9tab: a blocking send.  lineproc always comes back to
 			 * recv(cook), but after handing a line to conschan it may
 			 * be on the run queue (alt yields): nbsend then dropped
 			 * the first rune of every line after the first whenever

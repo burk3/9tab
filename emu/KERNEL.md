@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
-# kwemu in the 9back kernel
+# kwemu in the 9tab kernel
 
 How `sys/src/9/wasm` (mainly `mmu.c`, `trap.c`) links and drives kwemu.
 The contract is `emu/include/kw_emu.h` (ABI 4); this file adds what the
@@ -27,7 +27,7 @@ them, not both.
 
   ```
   zig wasm-ld -m wasm64 --no-entry --export-table [--stack-first -z stack-size=N] \
-      <kernel objects> build/kwemu-jit.o -o build/9back.wasm
+      <kernel objects> build/kwemu-jit.o -o build/9tab.wasm
   ```
 
   `--export-table` is required with `kwemu-jit.o` (the JIT installs code
@@ -41,7 +41,7 @@ them, not both.
   `.tagtype __c_longjmp i64` on wasm64. `test/emu/sjlj.c` is a working
   30-line version.
 - **Plan 9 types**: `kw_emu.h` includes `<stdint.h>`, which breaks after
-  9back's `u.h` (`#define long int`: "cannot combine with previous 'int'
+  9tab's `u.h` (`#define long int`: "cannot combine with previous 'int'
   declaration specifier"). Verified fix without touching the header:
   compile the files that include it with `-D__KERNEL__` and provide
   `linux/types.h` in the include path with
@@ -62,7 +62,7 @@ them, not both.
 - One `struct kw_cpu` for the CPU: `KW_CPU_SIZE` = 9 MiB, 8-byte aligned
   (use 4096), in kernel BSS. Boot: `kw_cpu_init(cpu)` (zeroes all 9 MiB,
   about 170 µs; with the JIT it calls `kw_host_jit_caps`, so the instance
-  must exist), then `cpu->phys_base = 0` (9back: physical = linear
+  must exist), then `cpu->phys_base = 0` (9tab: physical = linear
   address), `cpu->irq_pending = &irqword` (the `hostirq` word), and
   `kw_set_pgd` before the first `kw_run`. `kw_set_isa` is optional
   (`kw_cpu_init` enables everything implemented, 0xff); `kw_host_reset`
@@ -154,10 +154,10 @@ the old instruction until `kw_flush_tlb_range` of its page. Cases:
   any instruction, so clear or mask the word before calling `kw_run`
   again or it returns at once) and at every decoded-block end, at most 64
   instructions apart (tested with the guest itself storing to the word).
-  In 9back nothing else can write the word *during* `kw_run`: the memory
+  In 9tab nothing else can write the word *during* `kw_run`: the memory
   is not shared and the host's JavaScript runs only while the kernel is
   suspended. So the budget is the preemption: run user code in slices
-  (1 M instructions is about 8 ms interpreted, 1-2 ms compiled; 9back
+  (1 M instructions is about 8 ms interpreted, 1-2 ms compiled; 9tab
   scales the budget to 0.5 ms and carries it across system calls), check
   the clock and devices at each `KW_EV_BUDGET`, and yield to the host
   regularly (`host_yield`, every 1 ms) so that its event loop, timers,

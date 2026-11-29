@@ -2,7 +2,7 @@
 // Which kernel a node runs (host/node.mjs chooseKernel, host/jit.mjs
 // jitUnusable): the JIT kernel by default, the interpreter kernel when the
 // JIT is turned off or cannot run here, and only the kernel that runs is
-// loaded. Needs build/9back.wasm and build/9back-jit.wasm.
+// loaded. Needs build/9tab.wasm and build/9tab-jit.wasm.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +11,7 @@ import { WASM, WASMJIT } from "./helpers/console.mjs";
 import { chooseKernel, isJitKernel } from "../host/node.mjs";
 import { jitUnusable } from "../host/jit.mjs";
 
-const skip = !fs.existsSync(WASM) || !fs.existsSync(WASMJIT) ? "build/9back.wasm or build/9back-jit.wasm is missing" : false;
+const skip = !fs.existsSync(WASM) || !fs.existsSync(WASMJIT) ? "build/9tab.wasm or build/9tab-jit.wasm is missing" : false;
 
 /** a loader that counts what it was asked for */
 function loader(fail = {}) {
@@ -53,7 +53,7 @@ test("the JIT kernel does not load: the interpreter kernel, one line", { skip },
 	assert.equal(k.jit, false);
 	assert.deepEqual(l.asked, ["jit", "interpreter"]);
 	assert.equal(log.length, 1);
-	assert.match(log[0], /^9back: the JIT kernel did not load \(HTTP 404\); running the interpreter kernel$/);
+	assert.match(log[0], /^9tab: the JIT kernel did not load \(HTTP 404\); running the interpreter kernel$/);
 });
 
 test("an environment that refuses synchronous compiles (a CSP without wasm-unsafe-eval): no JIT kernel is fetched", { skip }, async () => {
@@ -68,7 +68,7 @@ test("an environment that refuses synchronous compiles (a CSP without wasm-unsaf
 		assert.equal(k.jit, false);
 		assert.deepEqual(l.asked, ["interpreter"]);
 		assert.equal(log.length, 1);
-		assert.match(log[0], /^9back: the JIT cannot run here \(.*disallowed.*\); running the interpreter kernel$/);
+		assert.match(log[0], /^9tab: the JIT cannot run here \(.*disallowed.*\); running the interpreter kernel$/);
 	} finally {
 		WebAssembly.Module = Module;
 	}

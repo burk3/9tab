@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * mandel: the Mandelbrot set, computed by every cpu server of the
- * grid at once (9back).  The idea and the view follow
+ * grid at once (9tab).  The idea and the view follow
  * /sys/src/games/mandel.c; the arithmetic is farmed out.
  *
  *	mandel [-d] [-l] [-o file] [-t tile] [-p depth] [-i iter] [-x re -y im -r radius]

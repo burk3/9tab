@@ -11,7 +11,7 @@ import { openEther, macToString } from '../host/ether.mjs';
 import { rawConnect, closeCode } from './helpers/wsraw.mjs';
 
 /* a site root: web/, host/, build/, plus things that must never be served */
-const root = mkdtempSync(join(tmpdir(), '9back-hub-'));
+const root = mkdtempSync(join(tmpdir(), '9tab-hub-'));
 mkdirSync(join(root, 'web', 'sub'), { recursive: true });
 mkdirSync(join(root, 'host'));
 mkdirSync(join(root, 'build'));
@@ -19,7 +19,7 @@ writeFileSync(join(root, 'web', 'index.html'), '<!doctype html>index');
 writeFileSync(join(root, 'web', 'sub', 'index.html'), 'sub index');
 writeFileSync(join(root, 'web', '.secret'), 'dotfile');
 writeFileSync(join(root, 'host', 'mod.mjs'), 'export const x = 1;\n');
-writeFileSync(join(root, 'build', '9back.wasm'), new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 9, 9]));
+writeFileSync(join(root, 'build', '9tab.wasm'), new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 9, 9]));
 writeFileSync(join(root, 'secret.txt'), 'outside the mounts');
 test.after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -420,7 +420,7 @@ test('static files: MIME, Range, ETag, HEAD, traversal and dotfiles, /join', asy
 		assert.equal(await (await fetch(base + '/sub/')).text(), 'sub index');
 		r = await fetch(base + '/host/mod.mjs');
 		assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8');
-		r = await fetch(base + '/build/9back.wasm');
+		r = await fetch(base + '/build/9tab.wasm');
 		assert.equal(r.headers.get('content-type'), 'application/wasm');
 		assert.equal(r.headers.get('accept-ranges'), 'bytes');
 		const etag = r.headers.get('etag');
@@ -428,28 +428,28 @@ test('static files: MIME, Range, ETag, HEAD, traversal and dotfiles, /join', asy
 		assert.equal(MIME['.mjs'], 'text/javascript; charset=utf-8');
 
 		/* ranges */
-		r = await fetch(base + '/build/9back.wasm', { headers: { Range: 'bytes=1-3' } });
+		r = await fetch(base + '/build/9tab.wasm', { headers: { Range: 'bytes=1-3' } });
 		assert.equal(r.status, 206);
 		assert.equal(r.headers.get('content-range'), 'bytes 1-3/10');
 		assert.deepEqual([...new Uint8Array(await r.arrayBuffer())], [0x61, 0x73, 0x6d]);
-		r = await fetch(base + '/build/9back.wasm', { headers: { Range: 'bytes=-2' } });
+		r = await fetch(base + '/build/9tab.wasm', { headers: { Range: 'bytes=-2' } });
 		assert.deepEqual([...new Uint8Array(await r.arrayBuffer())], [9, 9]);
-		r = await fetch(base + '/build/9back.wasm', { headers: { Range: 'bytes=8-' } });
+		r = await fetch(base + '/build/9tab.wasm', { headers: { Range: 'bytes=8-' } });
 		assert.equal(r.headers.get('content-range'), 'bytes 8-9/10');
-		r = await fetch(base + '/build/9back.wasm', { headers: { Range: 'bytes=5-100' } });
+		r = await fetch(base + '/build/9tab.wasm', { headers: { Range: 'bytes=5-100' } });
 		assert.equal(r.headers.get('content-range'), 'bytes 5-9/10');
-		r = await fetch(base + '/build/9back.wasm', { headers: { Range: 'bytes=10-' } });
+		r = await fetch(base + '/build/9tab.wasm', { headers: { Range: 'bytes=10-' } });
 		assert.equal(r.status, 416);
 		assert.equal(r.headers.get('content-range'), 'bytes */10');
-		r = await fetch(base + '/build/9back.wasm', { headers: { Range: 'bytes=0-1,4-5' } });
+		r = await fetch(base + '/build/9tab.wasm', { headers: { Range: 'bytes=0-1,4-5' } });
 		assert.equal(r.status, 200, 'multiple ranges: the whole file');
-		r = await fetch(base + '/build/9back.wasm', { headers: { Range: 'bytes=1-2', 'If-Range': '"stale"' } });
+		r = await fetch(base + '/build/9tab.wasm', { headers: { Range: 'bytes=1-2', 'If-Range': '"stale"' } });
 		assert.equal(r.status, 200, 'If-Range mismatch: the whole file');
 
 		/* conditional */
-		r = await fetch(base + '/build/9back.wasm', { headers: { 'If-None-Match': etag } });
+		r = await fetch(base + '/build/9tab.wasm', { headers: { 'If-None-Match': etag } });
 		assert.equal(r.status, 304);
-		r = await fetch(base + '/build/9back.wasm', { headers: { 'If-None-Match': '"other"' } });
+		r = await fetch(base + '/build/9tab.wasm', { headers: { 'If-None-Match': '"other"' } });
 		assert.equal(r.status, 200);
 		r = await fetch(base + '/host/mod.mjs', { method: 'HEAD' });
 		assert.equal(r.status, 200);

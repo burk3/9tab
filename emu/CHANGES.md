@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
-# emu/: kwemu from unkernel, and what 9back changed
+# emu/: kwemu from unkernel, and what 9tab changed
 
 Upstream: `reference/unkernel` at bc6e5ba6a06f6fd729a240d8774ec84c8e8dca66
 (2026-11-27). kwemu is GPL-2.0-or-later (`LICENSE`, unkernel's).
@@ -30,7 +30,7 @@ kwemu does. Re-sync: copy upstream's files again, then redo each row.
 | `src/cpu/fpu.zig` `mul64` (wasm path) | `const b1 = b >> 32` -> the same value through an empty `asm` with a tied operand, with a comment | LLVM 22 (Zig 0.17) recognises the 32-bit-halves 64x64->128 multiply at two inlined sites and folds it back into an `i128` multiply, which is a `__multi3` call on wasm: `kwemu.o` would import a compiler-rt function (upstream's invariant, checked by `test/a64-test.mjs` and `test/emu.test.mjs`, is that it imports none). The asm costs nothing measurable. |
 | `test/kwemu-unit-wasm.mjs` | adds a `wasi_snapshot_preview1.proc_exit` import that throws | the wasm64 unit-test module is now built for `wasm64-wasi` (below), whose start-up references `proc_exit`. |
 
-## build.zig (9back's, trimmed from upstream's)
+## build.zig (9tab's, trimmed from upstream's)
 
 Builds `lib/kwemu.o` (no JIT) and `lib/kwemu-jit.o` (JIT) for wasm64 (cpu
 `mvp` + bulk memory, sign-ext, nontrapping-fptoint, mutable globals; no
@@ -41,7 +41,7 @@ native A64 unit tests and the wasm64 ones (with and without SIMD).
 Differences from upstream's:
 
 - Options dropped: `-Dkwemu-jit` (both objects are always built),
-  `-Dkwemu-atomics` (9back has one CPU and no shared memory),
+  `-Dkwemu-atomics` (9tab has one CPU and no shared memory),
   `-Dkwemu-a64-ref` (fixed false). Outputs dropped: `libkwemu.a`
   installs, `lib/native/libkwemu.a`, `kwemu-a64-classify`.
 - `zig build test` no longer runs `test/a64-test.mjs` (0.17 removed
@@ -58,4 +58,4 @@ Differences from upstream's:
 
 The qemu-aarch64 comparison in `test/a64-test.mjs` (no qemu-user here: it
 checks exit statuses only) and its wasm32+jit mode (needs Binaryen's
-`wasm-opt`; 9back stays memory64).
+`wasm-opt`; 9tab stays memory64).

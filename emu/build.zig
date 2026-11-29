@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Trimmed from unkernel's build.zig for 9back: only kwemu (the library
+// Trimmed from unkernel's build.zig for 9tab: only kwemu (the library
 // objects), its test harnesses, the upstream A64 test guests and the A64
 // unit tests. tools/build-emu.mjs drives it; see emu/CHANGES.md.
 const std = @import("std");
@@ -35,7 +35,7 @@ pub fn build(b: *std.Build) void {
     const opts = kwOptions(b, stats, false, jit_threshold, jit_grow, a64_fuzz, a64_fuzz_seed);
     const opts_jit = kwOptions(b, stats, true, jit_threshold, jit_grow, a64_fuzz, a64_fuzz_seed);
 
-    // wasm64, cpu mvp + what 9back's C objects (zig cc) need anyway: bulk
+    // wasm64, cpu mvp + what 9tab's C objects (zig cc) need anyway: bulk
     // memory, sign-ext, nontrapping-fptoint, mutable globals. No atomics
     // (one CPU), no exception handling (kwemu throws nothing).
     const wasm64 = b.resolveTargetQuery(.{

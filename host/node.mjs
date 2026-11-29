@@ -28,7 +28,7 @@
  * - every kernel boot draws a new `boot` id for the node's hello;
  * - a kernel reboot boots again on the same tree, nvram and port;
  * - user code runs with kwemu's JIT when the kernel has it
- *   (build/9back-jit.wasm); `chooseKernel` picks and loads the one kernel
+ *   (build/9tab-jit.wasm); `chooseKernel` picks and loads the one kernel
  *   a node runs (the JIT one unless it is turned off or this environment
  *   cannot run the JIT), and a JIT kernel that fails to boot is replaced by
  *   the interpreter kernel, with one console line saying why.
@@ -102,14 +102,14 @@ const compiled = async (w) => (w instanceof WebAssembly.Module ? w : WebAssembly
 export async function chooseKernel(o) {
 	if (o.jit !== false) {
 		const why = jitUnusable();
-		if (why) o.log?.(`9back: the JIT cannot run here (${why}); running the interpreter kernel`);
+		if (why) o.log?.(`9tab: the JIT cannot run here (${why}); running the interpreter kernel`);
 		else {
 			try {
 				const wasm = await compiled(await o.load(true));
 				if (!isJitKernel(wasm)) throw new Error('it is not linked with the JIT');
 				return { wasm, jit: true };
 			} catch (e) {
-				o.log?.(`9back: the JIT kernel did not load (${/** @type {Error} */ (e)?.message ?? e}); running the interpreter kernel`);
+				o.log?.(`9tab: the JIT kernel did not load (${/** @type {Error} */ (e)?.message ?? e}); running the interpreter kernel`);
 			}
 		}
 	}
@@ -138,7 +138,7 @@ export async function runNode(o) {
 		fs = img.fs;
 		tree = img.tree;
 		if (o.rootFiles && 'missing' in o.rootFiles)
-			onConsole(enc.encode(`9back: ${o.rootFiles.missing}; only the base system is here, the rest of the 9front system is not available\n`));
+			onConsole(enc.encode(`9tab: ${o.rootFiles.missing}; only the base system is here, the rest of the 9front system is not available\n`));
 		if (o.state) persist = await openState(tree, o.state, {
 			exclude: hostFiles(o.name),
 			onLine: (l) => onConsole(enc.encode(`\n${l}\n`)),
@@ -156,8 +156,8 @@ export async function runNode(o) {
 		const n = names(l, f).get(macHex(o.port.mac));
 		if (!n || n === calledAs) return;
 		onConsole(enc.encode(n === o.name
-			? `\n9back: the grid's ndb calls this node ${n} again\n`
-			: `\n9back: another node of the grid has the name ${o.name}; the grid's ndb calls this node ${n}\n`));
+			? `\n9tab: the grid's ndb calls this node ${n} again\n`
+			: `\n9tab: another node of the grid has the name ${o.name}; the grid's ndb calls this node ${n}\n`));
 		calledAs = n;
 	};
 	if (o.port) {
@@ -209,7 +209,7 @@ export async function runNode(o) {
 				k = await boot({ wasm, conf, fs, nvram, ether: o.port, screen: o.screen, snarf: o.snarf, jit, onConsole, onPanic: () => {} });
 			} catch (e) {
 				if (!jit || !o.interpreter) throw e;
-				onConsole(enc.encode(`9back: the JIT kernel did not start (${/** @type {Error} */ (e)?.message ?? e}); running the interpreter kernel\n`));
+				onConsole(enc.encode(`9tab: the JIT kernel did not start (${/** @type {Error} */ (e)?.message ?? e}); running the interpreter kernel\n`));
 				wasm = await compiled(await o.interpreter());
 				jit = false;
 				k = await boot({ wasm, conf, fs, nvram, ether: o.port, screen: o.screen, snarf: o.snarf, jit, onConsole, onPanic: () => {} });

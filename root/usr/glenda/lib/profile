@@ -7,7 +7,7 @@ switch($service){
 case terminal
 	prompt=($sysname^'% ' '	')
 	fn $sysname^%{ $* }
-	# 9back: a terminal without a screen (no #i, no #m) stays on the console
+	# 9tab: a terminal without a screen (no #i, no #m) stays on the console
 	if(test -e '#i' && test -e '#m'){
 		if(! webcookies >[2]/dev/null)
 			webcookies -f /tmp/webcookies
@@ -28,7 +28,7 @@ case cpu
 			wsys=/mnt/term^`{cat /mnt/term/env/wsys}
 	} 
 	bind -a /mnt/term/dev /dev
-	# 9back: the prompt names the node (a pasted prompt runs as a function of that name)
+	# 9tab: the prompt names the node (a pasted prompt runs as a function of that name)
 	if(~ $#sysname 0 || ~ $sysname '')
 		sysname=`{cat /dev/sysname}
 	prompt=($sysname^'% ' '	')

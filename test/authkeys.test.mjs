@@ -153,15 +153,15 @@ test('keys file: layout, encryption, round trip', () => {
 
 test('gridSecrets: password is the join key; nvram and keys agree', () => {
 	const key = crypto.randomBytes(16).toString('base64url');
-	const g = gridSecrets(key, { authdom: 'g1.9back' });
+	const g = gridSecrets(key, { authdom: 'g1.9tab' });
 	assert.equal(g.password, key);
 	assert.equal(g.authid, 'glenda');
 	assert.equal(hex(g.aesKey), crypto.pbkdf2Sync(key, 'Plan 9 key derivation', 9001, 16, 'sha1').toString('hex'));
 	const p = parseNvram(g.nvram);
 	assert.equal(p.authid, 'glenda');
-	assert.equal(p.authdom, 'g1.9back');
+	assert.equal(p.authdom, 'g1.9tab');
 	assert.equal(hex(p.aesKey), hex(g.aesKey));
-	assert.match(g.factotumKey, new RegExp(`^key proto=dp9ik user=glenda dom=g1\\.9back !hex=${toHex(g.aesKey)} `));
+	assert.match(g.factotumKey, new RegExp(`^key proto=dp9ik user=glenda dom=g1\\.9tab !hex=${toHex(g.aesKey)} `));
 	const u = parseKeysFile(g.keysFile([{ name: 'alice', password: 'x' }]), g.aesKey);
 	assert.deepEqual(u.map((x) => x.name), ['glenda', 'alice']);
 	assert.equal(hex(u[0].aesKey), hex(g.aesKey));

@@ -24,13 +24,13 @@
  * Transports and their guarantees:
  *
  * - **BroadcastChannel** (`openEther({ hub: 'name' })`, the default):
- *   frames go over `BroadcastChannel('9back.ether.' + hub)` to every other
+ *   frames go over `BroadcastChannel('9tab.ether.' + hub)` to every other
  *   port of that name in the same origin (tabs, workers; in Node every
  *   thread of the process). A hub, not a switch: no MAC filtering, no
  *   self-delivery. Delivery is asynchronous, at most once, FIFO per sender,
  *   unordered between senders, without flow control, and only to ports
  *   that were open when the frame was sent. Presence runs on a second
- *   channel, `'9back.grid.' + hub`: each port announces its hello every
+ *   channel, `'9tab.grid.' + hub`: each port announces its hello every
  *   `presence.interval` (5 s) and when it changes, answers a newcomer's
  *   announce at once, says bye on close, and forgets a peer not heard
  *   from for `presence.expire` (15 s). A port whose own presence timer
@@ -247,7 +247,7 @@ export function openEther(opts = {}) {
  */
 function openBc(hub, opts) {
 	const mac = checkMac(opts.mac);
-	const bc = new BroadcastChannel('9back.ether.' + hub);
+	const bc = new BroadcastChannel('9tab.ether.' + hub);
 	const p = basePort(mac, 'open');
 	const stats = p.stats;
 	let closed = false;
@@ -256,7 +256,7 @@ function openBc(hub, opts) {
 	/** @type {Map<string, { peer: Peer, seen: number }>} */
 	const table = new Map();
 	const self = () => /** @type {Peer} */ ({ id, mac: macToString(mac), ...hello, since });
-	/* the page announces {t:'bye', id} on '9back.grid.' + hub itself at pagehide, when this worker may already be gone */
+	/* the page announces {t:'bye', id} on '9tab.grid.' + hub itself at pagehide, when this worker may already be gone */
 	p.id = id;
 	table.set(id, { peer: self(), seen: Infinity });
 	p.peers = [self()];
@@ -269,7 +269,7 @@ function openBc(hub, opts) {
 	let timer = null;
 	if (opts.presence !== false) {
 		const interval = opts.presence?.interval ?? 5000, expire = opts.presence?.expire ?? 15000;
-		pres = new BroadcastChannel('9back.grid.' + hub);
+		pres = new BroadcastChannel('9tab.grid.' + hub);
 		const announce = () => pres?.postMessage({ t: 'hello', ...self() });
 		p._announce = announce;
 		pres.onmessage = (ev) => {

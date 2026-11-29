@@ -1,4 +1,4 @@
-# Kernel configuration for 9back (9front mkdevc syntax; read by tools/build.mjs).
+# Kernel configuration for 9tab (9front mkdevc syntax; read by tools/build.mjs).
 # dev: the device NAME is port/devNAME.c or wasm/devNAME.c; extra words name
 # further source files (in wasm/, port/ or ip/).  link: NAMElink() is called
 # at boot.  ip: protocols, NAMEinit(Fs*) in ipprotoinit[].  misc: arch or

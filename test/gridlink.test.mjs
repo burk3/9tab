@@ -15,7 +15,7 @@
 // keepalive, 6 to 8 minutes, the root connection is gone: the terminal
 // says so and boots again onto the root); GRIDLINK_INFLIGHT=500 an
 // outage that long during a transfer from the first node.
-// Needs build/9back-jit.wasm (GRID_JIT=0: build/9back.wasm) and
+// Needs build/9tab-jit.wasm (GRID_JIT=0: build/9tab.wasm) and
 // build/root.tar.gz.
 
 import { test, describe, before, after } from "node:test";

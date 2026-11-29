@@ -34,15 +34,15 @@ dom=
 ip=127.0.0.1 sys=localhost dom=localhost
 
 #
-#  9back: every grid is this network.  Its first node is 10.9.0.1 (the
+#  9tab: every grid is this network.  Its first node is 10.9.0.1 (the
 #  host writes its sys= entry, and one per joining node, to
 #  /lib/ndb/grid): file server, auth server, DHCP server, cpu server.
 #  Joining nodes learn fs and auth from DHCP.
 #
-auth=10.9.0.1 authdom=9back
+auth=10.9.0.1 authdom=9tab
 ipnet=grid ip=10.9.0.0 ipmask=255.255.255.0
 	fs=10.9.0.1
 	auth=10.9.0.1
-	authdom=9back
+	authdom=9tab
 	cpu=10.9.0.1
-	dnsdom=9back
+	dnsdom=9tab

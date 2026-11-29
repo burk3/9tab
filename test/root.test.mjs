@@ -2,7 +2,7 @@
 // The stock 9front boot onto the host-served root (node --test):
 // /boot/boot -> paqfs bootfs.paq -> bootrc -> host method (#Z/9p as
 // /srv/boot) -> /arm64/init -> cpurc/termrc -> glenda's console shell,
-// in both service modes.  Needs build/9back.wasm (node tools/build.mjs)
+// in both service modes.  Needs build/9tab.wasm (node tools/build.mjs)
 // and build/root.tar.gz (node tools/mkseedroot.mjs, from the seed).
 
 import { test, describe, before, after } from "node:test";
@@ -14,7 +14,7 @@ import { untar } from "../host/tar.mjs";
 import { diskFiles } from "../host/rootdisk.mjs";
 import { parseManifest } from "../host/rootfiles.mjs";
 
-/* ROOT_JIT=1: the same tests on the JIT kernel (build/9back-jit.wasm) */
+/* ROOT_JIT=1: the same tests on the JIT kernel (build/9tab-jit.wasm) */
 const JIT = process.env.ROOT_JIT === "1";
 const skip = missing(JIT);
 if (skip) console.log(`# skipped: ${skip}`);
@@ -66,7 +66,7 @@ for (const service of /** @type {const} */ (["terminal", "cpu"])) describe(`${se
 
 	test("tools from the root", async () => {
 		assert.equal(await n.run("echo 3 1 2 | tr ' ' '\\012' | sort -n | awk '{s=s $1} END {print s}'"), "123\n");
-		assert.equal(await n.run("echo hello world | sed 's/world/9back/' | grep -c 9back"), "1\n");
+		assert.equal(await n.run("echo hello world | sed 's/world/9tab/' | grep -c 9tab"), "1\n");
 		assert.equal(await n.run("cd /tmp; mkdir -p tg/d; echo payload >tg/d/f; tar cf - tg | gzip >tg.tgz; rm -rf tg; gunzip <tg.tgz | tar xf -; cat tg/d/f; rm -rf tg tg.tgz; cd"), "payload\n");
 		assert.equal(await n.run("cd /tmp; echo one >edf; echo two >>edf; {echo 2s/two/TWO/; echo w; echo q} | ed edf; cat edf; rm edf; cd"), "8\n8\none\nTWO\n");
 		assert.match(await n.run("date"), /^\w{3} \w{3} [ \d]\d \d\d:\d\d:\d\d \w+ 20\d\d\n$/);
@@ -85,7 +85,7 @@ for (const service of /** @type {const} */ (["terminal", "cpu"])) describe(`${se
 		const ctl = await n.run("cat /mnt/factotum/ctl");
 		if (service === "cpu") {
 			// the dp9ik key from #Z/nvram: check its shape, never print it
-			const m = ctl.match(/^key proto=dp9ik user=glenda dom=9back !hex\? !password\?$/m);
+			const m = ctl.match(/^key proto=dp9ik user=glenda dom=9tab !hex\? !password\?$/m);
 			assert.ok(m, `no dp9ik key line of the expected shape (${ctl.split("\n").length - 1} lines)`);
 			assert.equal(await n.run("ls -l '#Z/nvram' | awk '{print $1, $6}'"), "--rw-rw---- 128\n");
 		} else {

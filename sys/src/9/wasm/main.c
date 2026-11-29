@@ -177,7 +177,7 @@ init0(void)
 	chandevinit();
 
 	if(!waserror()){
-		ksetenv("terminal", "wasm 9back", 0);
+		ksetenv("terminal", "wasm 9tab", 0);
 		ksetenv("cputype", "arm64", 0);
 		ksetenv("objtype", "arm64", 0);
 		if(cpuserver)

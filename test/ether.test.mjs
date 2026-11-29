@@ -149,7 +149,7 @@ test('size limits: 14..1514 bytes', async (t) => {
 test('a mis-sized or foreign message on the channel is dropped and counted', async (t) => {
 	const hub = uniqueHub();
 	const a = openE(t, { hub });
-	const raw = rawBc(t, '9back.ether.' + hub);
+	const raw = rawBc(t, '9tab.ether.' + hub);
 	let n = 0;
 	a.onframe = () => n++;
 	raw.postMessage(new Uint8Array(2000));
@@ -280,7 +280,7 @@ test('BroadcastChannel presence: peers, hello, newcomer answered at once, bye', 
 test('BroadcastChannel presence: a peer that vanishes without a bye expires', async (t) => {
 	const hub = uniqueHub();
 	const e = openE(t, { hub, presence: { interval: 50, expire: 300 } });
-	const raw = rawBc(t, '9back.grid.' + hub);
+	const raw = rawBc(t, '9tab.grid.' + hub);
 	raw.postMessage({ t: 'hello', id: 'ghost', mac: '02:aa:bb:cc:dd:ee', name: 'ghost', role: 'term', device: {}, since: 1 });
 	raw.postMessage({ t: 'hello', id: 'bad', mac: 'not a mac' });
 	await until(() => e.peers.length === 2);
@@ -356,7 +356,7 @@ test('BroadcastChannel: a bye for a port id (what the page posts at pagehide) dr
 		for (let i = 0; i < 100 && b.peers.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
 		assert.equal(b.peers.length, 2);
 		assert.equal(typeof a.id, 'string');
-		const page = new BroadcastChannel('9back.grid.' + hub);
+		const page = new BroadcastChannel('9tab.grid.' + hub);
 		page.postMessage({ t: 'bye', id: a.id });
 		page.close();
 		for (let i = 0; i < 100 && b.peers.length > 1; i++) await new Promise((r) => setTimeout(r, 10));

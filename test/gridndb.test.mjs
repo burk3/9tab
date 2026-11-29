@@ -27,7 +27,7 @@ const firstPeer = { id: "f", mac: FM, name: "fs", role: "first", since: 1 };
 test("the first node alone: its static entry", () => {
 	const t = tree();
 	firstNode(t, { name: "fs", mac: FM, key: KEY });
-	assert.deepEqual(entries(t), [`sys=fs dom=fs.9back ether=${macHex(FM)} ip=10.9.0.1 role=first`]);
+	assert.deepEqual(entries(t), [`sys=fs dom=fs.9tab ether=${macHex(FM)} ip=10.9.0.1 role=first`]);
 	assert.match(new TextDecoder().decode(t.readFile("/cfg/fs/cpustart")), /^ip\/dhcpd 10\.9\.0\.100 100$/m);
 });
 
@@ -88,7 +88,7 @@ test("role=: first, cpu or term from the peers list; anything else is a term", a
 	bind(t, "10.9.0.102", C);
 	g.update([firstPeer, peer(A, "cpu-a", 2), peer(B, "term-b", 3, { role: "term" }), peer(C, "odd-c", 4, { role: "first" })]);
 	assert.deepEqual(entries(t), [
-		`sys=fs dom=fs.9back ether=${macHex(FM)} ip=10.9.0.1 role=first`,
+		`sys=fs dom=fs.9tab ether=${macHex(FM)} ip=10.9.0.1 role=first`,
 		"sys=cpu-a ip=10.9.0.100 role=cpu",
 		"sys=term-b ip=10.9.0.101 role=term",
 		"sys=odd-c ip=10.9.0.102 role=term",

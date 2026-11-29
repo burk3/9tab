@@ -31,8 +31,8 @@ import { gunzipMaybe } from './tar.mjs';
 import { gridSecrets } from './authkeys.mjs';
 import { parseManifest } from './rootfiles.mjs';
 
-/** The authentication domain of 9back machines (nvram authdom). */
-export const AUTHDOM = '9back';
+/** The authentication domain of 9tab machines (nvram authdom). */
+export const AUTHDOM = '9tab';
 
 /**
  * Group membership from a Plan 9 users file (`id:name:leader:members`,

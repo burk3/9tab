@@ -1,6 +1,6 @@
-# 9back
+# 9tab
 
-9back is 9front built the unkernel way: the real 9front kernel compiled to
+9tab is 9front built the unkernel way: the real 9front kernel compiled to
 one WebAssembly module, with user space emulated. Unmodified 9front arm64
 binaries run on kwemu (unkernel's aarch64 CPU, Zig), linked into the kernel.
 Each browser tab (or Node process/worker) is one Plan 9 node; nodes share a
@@ -28,14 +28,14 @@ something it states, change the statement in the same piece of work.
 | `web/` | The browser page(s). Static files, no bundler. |
 | `server/` | The hub server (static site + per-grid ethernet switch over WebSocket). Node `.mjs`, no dependencies. |
 | `tools/` | Build and image tools, Node `.mjs` scripts. |
-| `root/` | The root image overlay: files 9back adds to or replaces in the seed, at their root paths (see "Building and running"). |
+| `root/` | The root image overlay: files 9tab adds to or replaces in the seed, at their root paths (see "Building and running"). |
 | `test/` | Tests, `node --test`. `test/guest/`: arm64 test programs (C), their binaries in `bin/` (built in the 9front VM by `test/guest/build.mjs`, with each one's output on real 9front as `bin/NAME.9front`). |
 | `vendor/` | Gitignored: downloaded toolchains, the 9front arm64 userland seed, anything fetched. |
-| `build/` | Gitignored: all build outputs (`build/9back.wasm`, `build/9back-jit.wasm`, the base root image `build/root.tar.gz` and `build/root.tar`, its manifest `build/root.files.txt` and the contents it names, `build/rootfiles/<2 hex>/<hash>`, `build/seedfs/`: files extracted from the seed by `tools/seedget.mjs`). |
+| `build/` | Gitignored: all build outputs (`build/9tab.wasm`, `build/9tab-jit.wasm`, the base root image `build/root.tar.gz` and `build/root.tar`, its manifest `build/root.files.txt` and the contents it names, `build/rootfiles/<2 hex>/<hash>`, `build/seedfs/`: files extracted from the seed by `tools/seedget.mjs`). |
 
 ## Architecture decisions (fixed; do not relitigate, raise problems instead)
 
-1. **Target**: `wasm64-freestanding` (memory64), one module `build/9back.wasm`
+1. **Target**: `wasm64-freestanding` (memory64), one module `build/9tab.wasm`
    = 9front kernel C (compiled with `zig cc`) + `libkwemu` (Zig). RAM stays
    below 4 GiB. Host imports and exports use only `i32`/`f64` values
    (pointers cross the boundary as `u32`), never `i64`, so JS needs no BigInt.
@@ -96,7 +96,7 @@ something it states, change the statement in the same piece of work.
     runs 9front's real IP stack and protocols on top; addresses come from
     9front's own DHCP server on the grid's first node, not from the host.
 12. **Userland**: unmodified 9front arm64 binaries, taken from an official
-    9front release (the seed in `vendor/`), later rebuildable inside 9back.
+    9front release (the seed in `vendor/`), later rebuildable inside 9tab.
 
 ## Grid and join
 
@@ -106,17 +106,17 @@ something it states, change the statement in the same piece of work.
 `[--state DIR]`) do.
 
 - **Kernel**: a node runs user code with kwemu's JIT
-  (`build/9back-jit.wasm`) unless the page fragment says `jit=0` or the
+  (`build/9tab-jit.wasm`) unless the page fragment says `jit=0` or the
   CLI `--no-jit`. `chooseKernel` (`host/node.mjs`) first checks that the
   environment can run the JIT (`jitUnusable` in `host/jit.mjs`:
   synchronous compile and instantiate of a small module with a table
   import, as the JIT does), then fetches only the kernel it will run; when
   the JIT cannot run, the JIT kernel does not load, or it does not boot,
-  the node runs the interpreter kernel (`build/9back.wasm`) and its
+  the node runs the interpreter kernel (`build/9tab.wasm`) and its
   console (page note, CLI stderr) gets one line saying why.
 
 - **A grid** has a random id, a join key and one *first node*, the tab
-  that created it. Its network is 10.9.0.0/24, authdom `9back`, user
+  that created it. Its network is 10.9.0.0/24, authdom `9tab`, user
   `glenda` everywhere. The first node (10.9.0.1) is the only node with a
   root image: it is the file, auth, DHCP and cpu server.
 - **Who gets a screen**: in the browser a `term` node gets one (a canvas,
@@ -157,7 +157,7 @@ something it states, change the statement in the same piece of work.
 - **Boot keys** (`host/gridconf.mjs` `nodeConf`): every node gets
   `console=0 sysname= service= user=glenda` (a node with a screen: no
   `console=0`, so its kbdfs reads the keyboard, not the uart) and `nvram=#Z/nvram`, an nvram
-  from the join key (`gridSecrets(key, {authdom:'9back'}).nvram`;
+  from the join key (`gridSecrets(key, {authdom:'9tab'}).nvram`;
   factotum -S loads its dp9ik key, on terminals too). The first node:
   `nobootprompt=host service=cpu`. Joiners (`cpu`, `term`):
   `nobootprompt=tls bootretry=3 nora6=1`: DHCP (net.rc), then the root
@@ -186,7 +186,7 @@ something it states, change the statement in the same piece of work.
   (`names()` in `host/grid.mjs`): the first node has its own; any other
   node has its hello's name unless a node earlier in the peers list (by
   `since`) has it, in which case it is listed as `<name>-<last 4 hex of
-  its MAC>` and its host prints `9back: another node of the grid has the
+  its MAC>` and its host prints `9tab: another node of the grid has the
   name N; the grid's ndb calls this node N-xxxx` on its console (and
   `... calls this node N again` when the name is free again). On that
   node itself its own name still means itself (`/net/ndb` comes first in
@@ -222,7 +222,7 @@ something it states, change the statement in the same piece of work.
   the first node again on the same fragment) and Delete (asks first;
   refused while the grid runs). Opening a first node's URL again resumes
   it too. One first node per grid per browser: the page holds the Web
-  Lock `9back.first.<grid>`, and a second tab says the grid is already
+  Lock `9tab.first.<grid>`, and a second tab says the grid is already
   running instead of booting. The first node's page can export the
   grid's own files (everything in the tree that differs from the image
   and its manifest: `ownFiles` in `host/rootstate.mjs`) as a `.tar.gz`;
@@ -348,11 +348,11 @@ something it states, change the statement in the same piece of work.
 
 ## Host interface
 
-Wasm import module name: `9back`. Owned by `host/kernel.mjs` (the core
+Wasm import module name: `9tab`. Owned by `host/kernel.mjs` (the core
 runtime: instantiate, JSPI, clock, console, IRQ word). Each import and
 export is listed here with its exact signature once it exists.
 
-Imports (module `9back`; all pointers `u32`, `ptr,len` name bytes in kernel memory):
+Imports (module `9tab`; all pointers `u32`, `ptr,len` name bytes in kernel memory):
 
 | Import | Suspending | Signature | Does |
 | --- | --- | --- | --- |
@@ -503,7 +503,7 @@ calls `host_yield`, and may reschedule. So a busy node takes what came
 in within about 1.5 ms. The host also hands the screen its changed
 pixels from a host task, at most every `FLUSHMS` (4 ms; closer flushes
 wait on a timer). `boot({ jit: true })` with
-`build/9back-jit.wasm` provides the JIT host below (`createJitHost`).
+`build/9tab-jit.wasm` provides the JIT host below (`createJitHost`).
 
 JIT host (only when the kernel links `build/kwemu-jit.o`; import module
 `unkernel`, kwemu's name for it; owned by `host/jit.mjs`, `createJitHost`;
@@ -542,7 +542,7 @@ at most `FLUSHMS` (1 s) after it, and at once when the kernel halts,
 reboots or is stopped (`runNode`, the CLI), when the page is hidden or
 closing (worker messages `flush`, `close`). A failing store (unavailable,
 full, failing) is not fatal: the node runs on in memory and its console
-gets one line, `9back: the grid's files are not being saved (<why>);
+gets one line, `9tab: the grid's files are not being saved (<why>);
 they live in this node's memory only`; flushes are retried every 30 s
 and a success says `... being saved again`.
 
@@ -571,7 +571,7 @@ and tests: numbered batch files written to `.tmp`, fsynced, renamed, the
 directory fsynced; replayed from the newest base batch; compacted into a
 new base batch when the batches hold over twice the live data; plus
 `meta.json`, the CLI first node's grid, name and MAC); `IdbStore`
-(`web/stateidb.mjs`, window and Worker: database `9back`, stores `grids`
+(`web/stateidb.mjs`, window and Worker: database `9tab`, stores `grids`
 and `files` keyed `[grid, path]`; a commit is one transaction).
 
 ## Root files on first use
@@ -589,7 +589,7 @@ checks that the three boots fetch nothing), plus what must work when the
 site is unreachable after boot (rc and the ordinary shell tools, the
 network and auth programs, the listeners and their services, rcpu, rio's
 pieces). Every other file is in the manifest beside the image,
-`build/root.files.txt` (`host/rootfiles.mjs`): a line `9back root files
+`build/root.files.txt` (`host/rootfiles.mjs`): a line `9tab root files
 1`, then per file `<hash> <length> <mode> <mtime> <uid> <gid> <path>`
 (mode octal, path the rest of the line), sorted by path; `hash` is the
 first 24 hex digits of the content's SHA-256 and the content is
@@ -610,10 +610,10 @@ only), and fails when nothing comes for `IDLEMS` (30 s). Files with one
 content share a request. A failure is the opening program's error
 (`cannot fetch it from the site: <why>`), the file stays lazy so the
 next access tries again, and the console gets one line the first time,
-`9back: cannot fetch <path> from the site (<why>)`, and one when a fetch
-works again, `9back: files are fetched from the site again`. A site with
+`9tab: cannot fetch <path> from the site (<why>)`, and one when a fetch
+works again, `9tab: files are fetched from the site again`. A site with
 no manifest (an older build, a bare static host) boots on the base
-image with one line: `9back: the site has no list of the root's other
+image with one line: `9tab: the site has no list of the root's other
 files (build/root.files.txt); only the base system is here, the rest of
 the 9front system is not available`. The CLI and the tests read the
 contents from `build/rootfiles/` beside the image instead
@@ -652,7 +652,7 @@ dropped.
 ## Building and running
 
 ```sh
-node tools/build.mjs            # everything that is stale -> build/9back.wasm, build/9back-jit.wasm
+node tools/build.mjs            # everything that is stale -> build/9tab.wasm, build/9tab-jit.wasm
 node host/cli.mjs [--jit]       # boot it under Node (Ctrl-] quits); --hub mode: JIT unless --no-jit
 node tools/mkseedroot.mjs       # base root image from the seed (tools/root.proto) -> build/root.tar.gz and the same tar plain, build/root.tar (for the hub to compress), the manifest of the rest build/root.files.txt and its contents build/rootfiles/; --full: everything in one image, no manifest
 node tools/rootuse.mjs          # which files the three kinds of boot open (the base set); --proto tools/root.proto: must be none
@@ -666,13 +666,13 @@ if it exists, else `zig` on PATH. The build must work on Windows (Git Bash
 or PowerShell), Linux and macOS: no `make`, no shell-only scripts, no
 symlinks, LF line endings everywhere. No path component in the repository (or a tool's output tree) may be a Windows reserved name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, any case, any extension): where a tree mirrors Plan 9 paths (`root/`, `sys/`, `build/seedfs`) such a component is stored with one more leading underscore (`aux` -> `_aux`, `_aux` -> `__aux`), and `tools/hostpath.mjs` maps it back; `test/paths.test.mjs` enforces it.
 
-The kernel configuration is `sys/src/9/wasm/9back` (9front `mkdevc`
+The kernel configuration is `sys/src/9/wasm/9tab` (9front `mkdevc`
 syntax); `tools/build.mjs` generates `build/gen/conf.c`, `errstr.h` and
 `systab.h` from it and from the forked sources. Adding a device is one line
 under `dev` plus its `devX.c`. Its `bootdir` section lists the files of
 `#/boot` (host path or `seed:/path` in the userland seed tar, then the
 name; `dir/*`), linked into the kernel image. kwemu is `build/kwemu.o`
-(`build/kwemu-jit.o` in `9back-jit.wasm`, linked `--export-table`), built
+(`build/kwemu-jit.o` in `9tab-jit.wasm`, linked `--export-table`), built
 by `tools/build-emu.mjs`, which build.mjs runs. Extra compiler flags:
 `CFLAGS` in the environment (words split at whitespace). `SJLJFIX` in
 the environment picks the treatment of functions that call setjmp
@@ -729,7 +729,7 @@ kernel self-test before proc 0 enters user mode), `kstackreport=1` (print
 every new kernel-stack high-water mark). Without a root and
 `nobootprompt`, bootrc asks for the method, as 9front does.
 
-The overlay `root/` holds files 9back adds to or replaces in the root
+The overlay `root/` holds files 9tab adds to or replaces in the root
 image (and the bootfs takes binaries from): a patched kbdfs
 (`sys/src/cmd/_aux/kbdfs`, built by `tools/mkarm64.mjs`), `/arm64/bin/grid`
 (`sys/src/cmd/grid`, built by `tools/mkarm64.mjs`: a rio program
@@ -892,5 +892,5 @@ Plan 9 C changes made in the forked sources so that clang builds them
 ## Licenses
 
 9front is MIT (see `reference/9front/lib/legal`). kwemu is
-GPL-2.0-or-later, so the linked `9back.wasm` is GPL-2.0-or-later. `host/`
+GPL-2.0-or-later, so the linked `9tab.wasm` is GPL-2.0-or-later. `host/`
 and `web/` are MIT.

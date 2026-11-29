@@ -10,7 +10,7 @@
 // shell, the ordinary tools and rcpu go on, a manifest file is an error
 // with one console line, and it works again when the site is back. A site
 // without a manifest boots on the base image with one console line.
-// Needs build/9back-jit.wasm (ROOT_JIT=0: build/9back.wasm),
+// Needs build/9tab-jit.wasm (ROOT_JIT=0: build/9tab.wasm),
 // build/root.tar.gz and its manifest (node tools/mkseedroot.mjs).
 
 import { test, describe, before, after } from "node:test";
@@ -184,13 +184,13 @@ describe(`the root's files on first use${JIT ? " (JIT)" : ""}`, { skip: skip ?? 
 		const man = "/sys/man/1/sort";
 		assert.match(await fsn.run(`cat ${man}; echo status $status`), /cannot fetch it from the site: fetch failed/);
 		assert.match(await cpu.run(`cat ${man}; echo status $status`), /cannot fetch it from the site: fetch failed/);
-		assert.deepEqual(lines, [`9back: cannot fetch ${man} from the site (fetch failed)`]);
+		assert.deepEqual(lines, [`9tab: cannot fetch ${man} from the site (fetch failed)`]);
 		assert.ok(loads.length > loaded);
 		/* the files already fetched are still here */
 		assert.equal(await cpu.run("primes 1 10"), "2\n3\n5\n7\n");
 		site.down = false;
 		assert.equal(await cpu.run(`cat ${man}`), bytesOf(man).toString("latin1"));
-		assert.deepEqual(lines.slice(1), ["9back: files are fetched from the site again"]);
+		assert.deepEqual(lines.slice(1), ["9tab: files are fetched from the site again"]);
 	});
 
 	test("du of the whole tree loads nothing; cat of every file under /arm64/bin stays within the budget", async () => {
@@ -222,7 +222,7 @@ describe(`the root's files on first use${JIT ? " (JIT)" : ""}`, { skip: skip ?? 
 		try {
 			await n.start();
 			assert.equal(n.text.match(/the rest of the 9front system is not available/g)?.length, 1);
-			assert.match(n.text, /9back: the site has no list of the root's other files \(build\/root\.files\.txt\); only the base system is here/);
+			assert.match(n.text, /9tab: the site has no list of the root's other files \(build\/root\.files\.txt\); only the base system is here/);
 			assert.match(await n.run("primes 1 5; echo $status"), /primes: .*not found|does not exist/);
 			assert.equal(await n.run("echo ok"), "ok\n");
 		} finally {

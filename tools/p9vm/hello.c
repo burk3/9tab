@@ -5,6 +5,6 @@
 void
 main(void)
 {
-	print("hello from 9back\n");
+	print("hello from 9tab\n");
 	exits(nil);
 }

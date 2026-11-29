@@ -33,7 +33,7 @@ test('9front reads our nvram and /adm/keys and serves dp9ik from them', { skip: 
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'authkeys-vm-'));
 	try {
 		const joinKey = crypto.randomBytes(16).toString('base64url');
-		const DOM = 'ak' + crypto.randomBytes(4).toString('hex') + '.9back';
+		const DOM = 'ak' + crypto.randomBytes(4).toString('hex') + '.9tab';
 		const g = gridSecrets(joinKey, { authdom: DOM });
 		const PW = {
 			glenda: g.password,

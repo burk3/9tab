@@ -5,8 +5,8 @@
 // loop (host_yield, every TURNMS of host/kernel.mjs: timers fire, the
 // other kernel runs), also when the program is a loop of system calls,
 // and ip/ping to it and from it takes a millisecond or two (a turn
-// every 20 ms would make it 10 ms and more). Needs build/9back-jit.wasm
-// (TURNS_JIT=0: build/9back.wasm) and build/root.tar.gz.
+// every 20 ms would make it 10 ms and more). Needs build/9tab-jit.wasm
+// (TURNS_JIT=0: build/9tab.wasm) and build/root.tar.gz.
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";

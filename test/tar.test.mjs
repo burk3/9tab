@@ -307,7 +307,7 @@ test('a real tar from the reference tree (GNU tar, in 9front awk tests)', { skip
 });
 
 test('mkroot: modes, manifest, executables, determinism', async () => {
-	const dir = mkdtempSync(join(tmpdir(), '9back-mkroot-'));
+	const dir = mkdtempSync(join(tmpdir(), '9tab-mkroot-'));
 	try {
 		const w = (p, d) => { mkdirSync(dirname(join(dir, p)), { recursive: true }); writeFileSync(join(dir, p), d); };
 		w('arm64/bin/ls', 'not really a binary');
@@ -319,7 +319,7 @@ test('mkroot: modes, manifest, executables, determinism', async () => {
 		w('lib/plain', 'text');
 		w('adm/users', 'adm:adm:adm:\n');
 		w('special/thing', 'x');
-		w('.9back-modes', '# mode uid gid path\n664 adm adm adm/users\nd775 adm - adm\n600 - - lib/plain\n');
+		w('.9tab-modes', '# mode uid gid path\n664 adm adm adm/users\nd775 adm - adm\n600 - - lib/plain\n');
 		const opts = { uid: 'sys', gid: 'sys', mtime: 1000, exec: ['special/**'] };
 		const ents = collect(dir, opts);
 		const m = Object.fromEntries(ents.map((e) => [e.name, [e.type, e.mode.toString(8), e.uid, e.gid]]));
@@ -342,7 +342,7 @@ test('mkroot: modes, manifest, executables, determinism', async () => {
 			'usr/glenda/prog': ['file', '775', 'sys', 'sys'],
 		});
 		assert.deepEqual(ents.map((e) => e.name), Object.keys(m).sort());
-		assert.ok(!ents.some((e) => e.name === '.9back-modes'));
+		assert.ok(!ents.some((e) => e.name === '.9tab-modes'));
 
 		const a = mkroot(dir, opts), b = mkroot(dir, opts);
 		assert.deepEqual(a, b);

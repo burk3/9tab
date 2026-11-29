@@ -6,8 +6,8 @@
 // once lose and tear nothing in the shared, append-only log; a chat
 // started later shows the history's tail first; an outage of the
 // network loses and repeats nothing; ending chat (end of input or
-// Delete) leaves none of its processes behind. Needs build/9back-jit.wasm
-// (CHAT_JIT=0: build/9back.wasm) and build/root.tar.gz.
+// Delete) leaves none of its processes behind. Needs build/9tab-jit.wasm
+// (CHAT_JIT=0: build/9tab.wasm) and build/root.tar.gz.
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";

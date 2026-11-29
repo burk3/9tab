@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 /**
- * Pack a host directory into a 9back root image.
+ * Pack a host directory into a 9tab root image.
  *
  *   node tools/mkroot.mjs <dir> <out.tar[.gz]> [--uid glenda] [--gid glenda]
  *                         [--exec <glob>]... [--mtime <seconds>]
  *
  * Host file systems (Windows in particular) carry no Plan 9 modes or
  * owners, so each member gets, in order of precedence:
- *   1. the line for its path in `<dir>/.9back-modes` (`mode uid gid path`,
+ *   1. the line for its path in `<dir>/.9tab-modes` (`mode uid gid path`,
  *      octal mode, `-` for the default uid/gid, `#` comments; a `d` prefix
  *      on the mode is accepted and ignored);
  *   2. directories 0775; files 0775 when they match `*\/bin/**`, `rc/bin/**`
@@ -26,7 +26,7 @@ import { gzipSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { tar } from '../host/tar.mjs';
 
-export const MANIFEST = '.9back-modes';
+export const MANIFEST = '.9tab-modes';
 
 /**
  * Glob to RegExp: `**` any characters including '/', `*` and `?` within

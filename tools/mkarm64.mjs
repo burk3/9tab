@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 //
-// Build the arm64 binaries 9back carries in its tree, inside the 9front
+// Build the arm64 binaries 9tab carries in its tree, inside the 9front
 // arm64 VM (tools/p9vm.mjs, real 7c/7l/mk), from our forked sources:
 //
 //	sys/src/9/wasm/boot        #/boot/boot: sys/src/9/boot/boot.c
 //	                           (9front's boot.c, unchanged)
 //	root/arm64/bin/_aux/kbdfs  sys/src/cmd/_aux/kbdfs (9front's kbdfs with
-//	                           the paste fix; see the 9back comment in kbdfs.c)
+//	                           the paste fix; see the 9tab comment in kbdfs.c)
 //	root/arm64/bin/grid        sys/src/cmd/grid (the grid's nodes, rcpu on a click)
 //	root/arm64/bin/mandel      sys/src/cmd/mandel (the grid's Mandelbrot farm)
 //

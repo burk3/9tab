@@ -12,7 +12,7 @@
 //   build/emu/kernel.wasm, kernel-jit.wasm
 //                                      the C test kernel (test/emu/kernel.c),
 //                                      linked against kwemu.o / kwemu-jit.o the
-//                                      way 9back.wasm is
+//                                      way 9tab.wasm is
 //   build/emu/guest.elf, guest.bin     the AArch64 test guest at 0x10000
 //
 // usage: node tools/build-emu.mjs [test]

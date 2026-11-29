@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Boot the kernel under Node and check its console (node --test).
-// Needs build/9back.wasm (node tools/build.mjs).
+// Needs build/9tab.wasm (node tools/build.mjs).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { boot } from "../host/kernel.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WASM = path.join(ROOT, "build", "9back.wasm");
+const WASM = path.join(ROOT, "build", "9tab.wasm");
 /*
  * proc 0 goes on to user mode: initcode, /boot/boot, paqfs, bootrc;
  * with no root (no host file server, no nobootprompt) bootrc asks for
@@ -73,7 +73,7 @@ test("kernel self-test", async () => {
 	const { out, stats } = await run("console=0\nselftest=1\n", (t) => PROMPT.test(t), (t, k) => {
 		if (!sent && k && t.includes("selftest: cons: waiting for a line")) {
 			sent = true;
-			k.input("hello 9back\n");
+			k.input("hello 9tab\n");
 		}
 	});
 	const line = (name) => {
@@ -124,7 +124,7 @@ test("kernel self-test", async () => {
 	assert.ok(stats.started >= 8, `only ${stats.started} stacks started`);
 
 	// (f) console input through the uart
-	assert.match(out, /^selftest: cons ok: read 'hello 9back'$/m);
+	assert.match(out, /^selftest: cons ok: read 'hello 9tab'$/m);
 
 	assert.match(out, /^selftest: done, 0 failures$/m);
 	assert.doesNotMatch(out, /panic|FAIL/);

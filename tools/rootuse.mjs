@@ -63,7 +63,7 @@ export async function measure(o = {}) {
 	let phase = 'first';
 	/** @type {Map<string, { phase: string, length: number }>} */
 	const loaded = new Map();
-	const wasm = await WebAssembly.compile(readFileSync(join(ROOT, 'build', o.jit === false ? '9back.wasm' : '9back-jit.wasm')));
+	const wasm = await WebAssembly.compile(readFileSync(join(ROOT, 'build', o.jit === false ? '9tab.wasm' : '9tab-jit.wasm')));
 	const hub = createLoopHub();
 	/** @type {any[]} */
 	const nodes = [];

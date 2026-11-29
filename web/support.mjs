@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /**
- * Can this browser run a 9back node? Each check is a real probe, not a
+ * Can this browser run a 9tab node? Each check is a real probe, not a
  * user-agent guess. `checkSupport()` resolves to
  *   { ok, checks: [{ id, label, ok, why }] }
  * and `renderSupport(report)` builds the page shown instead of a broken node.
@@ -89,7 +89,7 @@ export function renderSupport(report) {
 	sec.setAttribute('aria-labelledby', 'support-h');
 	const h = document.createElement('h1');
 	h.id = 'support-h';
-	h.textContent = 'This browser cannot run a 9back node';
+	h.textContent = 'This browser cannot run a 9tab node';
 	const p = document.createElement('p');
 	p.textContent = 'A node is the 9front kernel compiled to WebAssembly. It needs these engine features:';
 	const ul = document.createElement('ul');

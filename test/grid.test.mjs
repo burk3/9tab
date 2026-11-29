@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-// A grid of 9back nodes in one Node process on a createLoopHub() (node
+// A grid of 9tab nodes in one Node process on a createLoopHub() (node
 // --test): the first node (root, auth, DHCP, cpu; host/grid.mjs files), a
 // cpu node and a terminal booting diskless from it (nodeConf: DHCP, then
 // the root over TLS with the join key's dp9ik key), and the grid in use:
 // rcpu, rimport, a shared root, ndb/cs names; a joiner with the wrong
 // key; the first node going away and coming back; a joiner's reboot.
-// Needs build/9back-jit.wasm (GRID_JIT=0: build/9back.wasm) and build/root.tar.gz.
+// Needs build/9tab-jit.wasm (GRID_JIT=0: build/9tab.wasm) and build/root.tar.gz.
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -102,11 +102,11 @@ describe("grid on a loop hub", { skip: skip ?? false }, () => {
 		assert.match(await term.run("cat /dev/sysname; echo; echo $service"), /^term-1\nterminal\n$/);
 		// each has the grid's dp9ik key from its nvram, and no other
 		for (const n of [first, cpu, term])
-			assert.equal(await n.run("grep -c 'key proto=dp9ik user=glenda dom=9back !hex?' /mnt/factotum/ctl"), "1\n");
+			assert.equal(await n.run("grep -c 'key proto=dp9ik user=glenda dom=9tab !hex?' /mnt/factotum/ctl"), "1\n");
 		// the first node is the auth server, the DHCP server and the file server
 		const ps = await first.run("ps");
 		for (const p of ["keyfs", "dhcpd", "listen", "cs"]) assert.match(ps, new RegExp(`^\\S+\\s+\\d+\\s.*\\b${p}$`, "m"), p);
-		assert.match(await first.run("cat /lib/ndb/grid"), new RegExp(`^sys=fs dom=fs\\.9back ether=${macHex(pf.mac)} ip=10\\.9\\.0\\.1 role=first\\n`, "m"));
+		assert.match(await first.run("cat /lib/ndb/grid"), new RegExp(`^sys=fs dom=fs\\.9tab ether=${macHex(pf.mac)} ip=10\\.9\\.0\\.1 role=first\\n`, "m"));
 		assert.equal(learnt.first, "10.9.0.1");
 		// the first node's host names them with the addresses dhcpd gave them
 		const ndb = await first.run("cat /lib/ndb/grid");

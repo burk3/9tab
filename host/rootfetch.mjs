@@ -28,7 +28,7 @@
  * answer, an HTTP error, no data for IDLEMS, the wrong length or hash)
  * rejects, so the program opening the file gets an error and the file
  * stays lazy for the next try; the console gets one line the first time
- * (`9back: cannot fetch <path> from the site (<why>)`) and one when a
+ * (`9tab: cannot fetch <path> from the site (<why>)`) and one when a
  * fetch works again.
  *
  * @module rootfetch
@@ -226,7 +226,7 @@ export function siteFiles(base, o = {}) {
 				stats.bytes += b.length;
 				if (failing) {
 					failing = false;
-					onLine('9back: files are fetched from the site again');
+					onLine('9tab: files are fetched from the site again');
 				}
 				return b;
 			}, (err) => {
@@ -234,7 +234,7 @@ export function siteFiles(base, o = {}) {
 				const why = reason(err);
 				if (!failing) {
 					failing = true;
-					onLine(`9back: cannot fetch ${e.path} from the site (${why})`);
+					onLine(`9tab: cannot fetch ${e.path} from the site (${why})`);
 				}
 				throw new Error(`cannot fetch it from the site: ${why}`);
 			});

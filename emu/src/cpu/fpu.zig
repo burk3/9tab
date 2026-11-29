@@ -49,7 +49,7 @@ pub inline fn mul64(a: u64, b: u64) W {
     const a0 = a & 0xffff_ffff;
     const a1 = a >> 32;
     const b0 = b & 0xffff_ffff;
-    // 9back: hidden from LLVM (an empty asm), which otherwise folds this
+    // 9tab: hidden from LLVM (an empty asm), which otherwise folds this
     // back into a u128 multiply, __multi3 on wasm (Zig 0.17, emu/CHANGES.md).
     const b1 = asm ("" : [ret] "=r" (-> u64) : [x] "0" (b >> 32));
     const p00 = a0 * b0;
