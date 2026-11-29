@@ -19,6 +19,9 @@
  *   keys=raw     on a screen, every key goes as its scancode, characters
  *                too (kbdfs's US layout; key presses for games); by default
  *                keys that type a character go as that character
+ *   direct=0     a page with a hub behind it sends every frame through the
+ *                hub (default: nodes of the same browser are reached
+ *                directly over BroadcastChannel; host/ether.mjs hybrid)
  *
  * Pure: no DOM, no I/O. Randomness comes from crypto.getRandomValues
  * unless a source is passed in.
@@ -53,6 +56,7 @@ export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,26}$/;
  * @property {boolean} jit   false when the fragment says jit=0 (or false, off, no)
  * @property {boolean} screen  false when the fragment says screen=0 (or false, off, no)
  * @property {boolean} rawKeys  the fragment says keys=raw
+ * @property {boolean} direct  false when the fragment says direct=0 (or false, off, no)
  * @property {boolean} ok    grid and key are both present and valid
  * @property {string[]} errors  what was present but invalid
  */
@@ -142,14 +146,15 @@ export function parseFragment(hash) {
 	const jit = !/^(0|false|off|no)$/i.test(kv.get('jit') ?? '');
 	const screen = !/^(0|false|off|no)$/i.test(kv.get('screen') ?? '');
 	const rawKeys = kv.get('keys') === 'raw';
-	return { grid, key, role, name, conf, jit, screen, rawKeys, ok: grid !== null && key !== null, errors };
+	const direct = !/^(0|false|off|no)$/i.test(kv.get('direct') ?? '');
+	return { grid, key, role, name, conf, jit, screen, rawKeys, direct, ok: grid !== null && key !== null, errors };
 }
 
 /**
  * The fragment text (without `#`) for a set of parameters; empty ones are
- * left out, jit and screen only when they are false (`jit=0`, `screen=0`),
- * keys only when raw (`keys=raw`).
- * @param {{ grid?: string|null, key?: string|null, role?: string|null, name?: string|null, conf?: string|null, jit?: boolean, screen?: boolean, rawKeys?: boolean }} p
+ * left out, jit, screen and direct only when they are false (`jit=0`,
+ * `screen=0`, `direct=0`), keys only when raw (`keys=raw`).
+ * @param {{ grid?: string|null, key?: string|null, role?: string|null, name?: string|null, conf?: string|null, jit?: boolean, screen?: boolean, rawKeys?: boolean, direct?: boolean }} p
  */
 export function toFragment(p) {
 	const out = [];
@@ -160,6 +165,7 @@ export function toFragment(p) {
 	if (p.jit === false) out.push('jit=0');
 	if (p.screen === false) out.push('screen=0');
 	if (p.rawKeys) out.push('keys=raw');
+	if (p.direct === false) out.push('direct=0');
 	return out.join('&');
 }
 

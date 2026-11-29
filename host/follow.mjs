@@ -8,8 +8,10 @@
  * link (its state):
  *
  * - **this node's link** goes down (`state` leaves 'open', as a WebSocket
- *   port does while it reconnects, or a BroadcastChannel port that finds
- *   it was frozen): `onLost`; while it is down the peers list says
+ *   port does while it reconnects, a hybrid port while its WebSocket
+ *   does, or a BroadcastChannel port that finds it was frozen): `onLost`
+ *   (a hybrid port meanwhile still carries frames to the nodes of its
+ *   browser; host/node.mjs says so); while it is down the peers list says
  *   nothing about the first node (a WebSocket port's is empty) and is
  *   ignored. The first list after the link is back is the grid as it is
  *   now: `onLinked`, then whatever changed about the first node while this
@@ -204,11 +206,15 @@ export function watchRootReset(port, onReset, o = {}) {
 
 /** What the host prints on a joiner's console when the first node goes. */
 export const GONE = '\n9tab: the first node has left the grid: programs that use the root will wait. If the same first node comes back, this node carries on; if a new one does, it boots again.\n';
+/** ... when it goes from the hub's list while a hybrid port still reaches it directly (host/ether.mjs `local`) */
+export const GONEDIRECT = '\n9tab: the hub server no longer lists the first node, but this node still reaches it directly in this browser: carrying on. If a new first node comes, this node boots again.\n';
 /** ... when the same first node (the same kernel boot) is back */
 export const RETURNED = '\n9tab: the first node is back: carrying on\n';
 export const BACK = '\n9tab: the first node is back: booting again\n';
 /** ... when this node's own link to the grid goes and comes back */
 export const LOST = '\n9tab: this node has lost its connection to the grid: reconnecting\n';
+/** ... when a hybrid port's hub link goes while it still reaches nodes of its browser directly (host/ether.mjs) */
+export const LOSTHUB = '\n9tab: this node has lost its connection to the hub server: reconnecting; the nodes in this browser are still reached directly\n';
 export const LINKED = '\n9tab: this node is connected to the grid again\n';
 /** ... when the first node's kernel is not the one this node's root came from */
 export const NEWFIRST = '\n9tab: the first node has booted again: this node\'s root is gone; booting again\n';

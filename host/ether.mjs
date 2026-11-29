@@ -64,6 +64,34 @@
  *   `onrefused(reason, code)`, once per reason until a connection
  *   opens; the port retries as after any close.
  *
+ * - **Hybrid** (`openEther({ transport: 'hybrid', url, grid })`, a browser
+ *   page with a hub behind it): one WebSocket port and one BroadcastChannel
+ *   port of the grid's name (`'9tab.ether.' + grid`, with presence), with
+ *   one MAC, composed into one port. The WebSocket side is the authority
+ *   on the grid: `state`, `peers`, `onrefused` and `reconnect()` are its,
+ *   and both sides get every hello. A MAC is *local* while the
+ *   BroadcastChannel presence lists a port with it (other than this one):
+ *   from its first announce (a newcomer's is answered at once) until its
+ *   bye or its expiry (`presence.expire`, 15 s; a port that finds it was
+ *   frozen forgets nobody for that, as above). `local` is the list of local
+ *   MACs, `onlocal(list)` fires when it changes. Sending: a unicast frame
+ *   to a local MAC goes to the BroadcastChannel only; to a MAC in the hub's
+ *   peers list (the last one heard while connected), to the WebSocket
+ *   only; to any other MAC, and every broadcast and multicast frame, to
+ *   both. Receiving: everything from the BroadcastChannel is delivered;
+ *   from the WebSocket, a broadcast or multicast frame whose source is
+ *   local is dropped (its sender, a hybrid port, sent it to the
+ *   BroadcastChannel too: rxDuplicate), and everything else is delivered,
+ *   unicast always: a unicast frame from a local node comes over the hub
+ *   only when its sender did not take this node for local, so it is the
+ *   only copy. Stale knowledge loses frames only to a port that is gone
+ *   or frozen (it is local until it expires), and never for longer than
+ *   `presence.expire`; a unicast frame to a destination neither side knows
+ *   yet is delivered twice to a local receiver (both copies), which IP
+ *   tolerates. Stats add txDirect, txHub, txBoth (frames sent on each
+ *   path), rxDirect, rxHub, rxDuplicate; txNotConnected, txCongested and
+ *   rxDropped are the two sides' sums.
+ *
  * - **Loop hub** (`createLoopHub()`, or `openEther({ hub: loopHub })`):
  *   in-process ports for tests and several kernels in one thread;
  *   delivery is queued to a microtask (never re-entrant from send), in one
@@ -113,6 +141,8 @@ export const GRID_RE = /^[A-Za-z0-9_-]{1,64}$/;
  * @property {() => void} reconnect  WebSocket: retry now; others: no-op
  * @property {() => void} unref  let Node exit while the port is open (no-op in browsers)
  * @property {((reason: string, code: number) => void) | null} [onrefused]  WebSocket: the hub refused or ended the connection
+ * @property {string[]} [local]  hybrid: the MACs reached over the BroadcastChannel (other nodes of this browser)
+ * @property {((local: string[]) => void) | null} [onlocal]  hybrid: `local` changed
  *
  * @typedef {object} LoopHub
  * @property {(opts?: { mac?: Uint8Array, hello?: Hello }) => EtherPort} open
@@ -242,13 +272,14 @@ function basePort(mac, state) {
 
 /**
  * Open a port.
- * @param {{ transport?: 'bc'|'ws', hub?: string | LoopHub, url?: string, grid?: string, mac?: Uint8Array,
+ * @param {{ transport?: 'bc'|'ws'|'hybrid', hub?: string | LoopHub, url?: string, grid?: string, mac?: Uint8Array,
  *   hello?: Hello, presence?: false | { interval?: number, expire?: number },
  *   backoff?: { min?: number, max?: number } }} [opts]
  * @returns {EtherPort}
  */
 export function openEther(opts = {}) {
 	if (opts.transport === 'ws') return openWs(opts);
+	if (opts.transport === 'hybrid') return openHybrid(opts);
 	if (opts.transport !== undefined && opts.transport !== 'bc') throw new TypeError(`unknown transport ${opts.transport}`);
 	const hub = opts.hub ?? 'default';
 	if (typeof hub === 'object' && hub && typeof hub.open === 'function') return hub.open({ mac: opts.mac, hello: opts.hello });
@@ -543,6 +574,114 @@ function openWs(opts) {
 	};
 	Object.defineProperty(p, 'closed', { get: () => closed, enumerable: true });
 	connect();
+	return p;
+}
+
+/** A MAC as a number (server/switch.mjs macKey). @param {Uint8Array} b @param {number} o */
+const macKey = (b, o) => (b[o] * 256 + b[o + 1]) * 4294967296 + (((b[o + 2] << 24) | (b[o + 3] << 16) | (b[o + 4] << 8) | b[o + 5]) >>> 0);
+/** @param {string} s */
+const strKey = (s) => {
+	const m = parseMac(s);
+	return m ? macKey(m, 0) : -1;
+};
+
+/**
+ * The hybrid port: a WebSocket port for the grid, a BroadcastChannel port
+ * for the nodes of this browser (see the module comment).
+ * @param {{ url?: string, grid?: string, mac?: Uint8Array, hello?: Hello, backoff?: { min?: number, max?: number },
+ *   maxBuffered?: number, ping?: false | { interval?: number, timeout?: number },
+ *   presence?: { interval?: number, expire?: number } }} opts
+ * @returns {EtherPort}
+ */
+function openHybrid(opts) {
+	const mac = checkMac(opts.mac);
+	const ws = openWs({ ...opts, mac });
+	const bc = openBc(String(opts.grid), { mac, hello: opts.hello, presence: opts.presence ?? {} });
+	const p = basePort(mac, ws.state);
+	const own = macKey(mac, 0);
+	const sum = (k) => ws.stats[k] + bc.stats[k];
+	const st = Object.assign(newStats(), { txDirect: 0, txHub: 0, txBoth: 0, rxDirect: 0, rxHub: 0, rxDuplicate: 0 });
+	for (const k of ['txNotConnected', 'txCongested', 'rxDropped']) {
+		delete st[k];
+		Object.defineProperty(st, k, { get: () => sum(k), enumerable: true });
+	}
+	p.stats = st;
+	p.id = bc.id;
+	p.onrefused = null;
+	p.onlocal = null;
+	let closed = false;
+	/** @type {Set<number>} MACs on the BroadcastChannel now */
+	let local = new Set();
+	/** @type {Set<number>} MACs in the hub's peers list, the last one heard while connected */
+	let remote = new Set();
+	p.local = [];
+	const learnLocal = (list) => {
+		const next = new Set();
+		const names = [];
+		for (const q of list) {
+			const k = strKey(q.mac);
+			if (k < 0 || k === own || next.has(k)) continue;
+			next.add(k);
+			names.push(q.mac);
+		}
+		local = next;
+		names.sort();
+		if (names.join() === p.local.join()) return;
+		p.local = names;
+		p.onlocal?.(names);
+	};
+	learnLocal(bc.peers);
+	bc.onpeers = learnLocal;
+	ws.onstate = (s) => { if (!closed) p._setState(s); };
+	ws.onpeers = (list) => {
+		if (closed) return;
+		if (ws.state === 'open') remote = new Set(list.map((q) => strKey(q.mac)).filter((k) => k >= 0 && k !== own));
+		p._setPeers(list);
+	};
+	ws.onrefused = (why, code) => p.onrefused?.(why, code);
+	bc.onframe = (f) => {
+		st.rxDirect++;
+		p._deliver(f);
+	};
+	ws.onframe = (f) => {
+		if ((f[0] & 1) && local.has(macKey(f, 6))) { st.rxDuplicate++; return; }
+		st.rxHub++;
+		p._deliver(f);
+	};
+	p.send = (frame) => {
+		if (!txOk(frame, st) || closed) return false;
+		let ok;
+		if (frame[0] & 1) {
+			st.txBoth++;
+			ok = bc.send(frame) | ws.send(frame);
+		} else {
+			const d = macKey(frame, 0);
+			if (local.has(d)) { st.txDirect++; ok = bc.send(frame); }
+			else if (remote.has(d)) { st.txHub++; ok = ws.send(frame); }
+			else { st.txBoth++; ok = bc.send(frame) | ws.send(frame); }
+		}
+		if (!ok) return false;
+		st.txFrames++;
+		st.txBytes += frame.length;
+		return true;
+	};
+	p.setHello = (h) => {
+		ws.setHello(h);
+		bc.setHello(h);
+	};
+	p.reconnect = () => ws.reconnect();
+	p.close = () => {
+		if (closed) return;
+		closed = true;
+		ws.close();
+		bc.close();
+		p._setState('closed');
+	};
+	p.unref = () => {
+		ws.unref();
+		bc.unref();
+	};
+	Object.defineProperty(p, 'closed', { get: () => closed, enumerable: true });
 	return p;
 }
 

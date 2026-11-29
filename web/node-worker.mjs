@@ -126,7 +126,7 @@ function postPeers() {
 
 function postNet() {
 	if (!port) return;
-	post({ t: 'net', state: port.state, mac: macToString(port.mac), id: port.id });
+	post({ t: 'net', state: port.state, mac: macToString(port.mac), id: port.id, direct: port.local ? port.local.length : null });
 }
 
 function postStats() {
@@ -247,7 +247,7 @@ let address = null;
 let device = {};
 
 /**
- * @param {{ role: string, name: string, grid: string, conf: string, transport: 'ws'|'bc',
+ * @param {{ role: string, name: string, grid: string, conf: string, transport: 'ws'|'bc'|'hybrid',
  *   origin: string, hello: any, jit?: boolean, wasmUrl?: string, jitUrl?: string, rootUrl?: string, persist?: boolean,
  *   screen?: { width: number, height: number, canvas?: OffscreenCanvas } }} m
  */
@@ -266,11 +266,13 @@ async function start(m) {
 		} catch { /* no storage: openState says so on the console */ }
 	}
 	try {
-		port = m.transport === 'ws'
-			? openEther({ transport: 'ws', url: m.origin, grid: m.grid, mac, hello: m.hello })
+		/* hybrid: the hub for the grid, BroadcastChannel for the nodes of this browser (host/ether.mjs) */
+		port = m.transport === 'ws' || m.transport === 'hybrid'
+			? openEther({ transport: m.transport, url: m.origin, grid: m.grid, mac, hello: m.hello })
 			: openEther({ hub: m.grid, mac, hello: m.hello });
 		port.onpeers = postPeers;
 		port.onstate = () => { postNet(); postPeers(); };
+		if (m.transport === 'hybrid') port.onlocal = postNet;
 		port.onrefused = (why) => note(`the hub server refused this node: ${why}`);
 		postNet();
 		postPeers();

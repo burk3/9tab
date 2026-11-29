@@ -16,8 +16,9 @@
  * - a joiner: no root of its own; when the first node leaves the grid its
  *   console says so; when the same first node (its kernel boot) is back
  *   it carries on, when a new one is it boots again; when its own link
- *   to the grid goes and comes back its console says that,
- *   and it carries on; when the root it booted from is gone (the first
+ *   to the grid goes and comes back its console says that (a hybrid
+ *   port's hub link: that it still reaches the nodes of its browser, when
+ *   it does), and it carries on; when the root it booted from is gone (the first
  *   node's kernel is a new one, or the root connection was reset) it
  *   says so and boots again (follow.mjs);
  * - the first node's tree is persistent when a state store is given
@@ -43,7 +44,7 @@ import { nodeConf } from './gridconf.mjs';
 import { loadRootImage, machineNvram, checkBootConf } from './rootimage.mjs';
 import { firstNode, names, macHex, hostFiles } from './grid.mjs';
 import { openState, baseline, ownFiles } from './rootstate.mjs';
-import { followFirst, watchRootReset, GONE, BACK, RETURNED, LOST, LINKED, NEWFIRST, RESET } from './follow.mjs';
+import { followFirst, watchRootReset, GONE, GONEDIRECT, BACK, RETURNED, LOST, LOSTHUB, LINKED, NEWFIRST, RESET } from './follow.mjs';
 import { watchAddress } from './ipwatch.mjs';
 import { jitUnusable } from './jit.mjs';
 
@@ -150,8 +151,11 @@ export async function runNode(o) {
 	checkBootConf(conf, nvram);
 	/** what the grid's ndb calls this joiner, when not its own name (grid.mjs names) */
 	let calledAs = o.name;
+	/** the first node's MAC, as last listed */
+	let firstMac = '';
 	const nameNote = (l) => {
 		const f = l.find((p) => p.role === 'first');
+		if (f?.mac) firstMac = f.mac;
 		if (o.role === 'first' || !f) return;
 		const n = names(l, f).get(macHex(o.port.mac));
 		if (!n || n === calledAs) return;
@@ -186,10 +190,12 @@ export async function runNode(o) {
 	};
 	const joiner = o.role !== 'first' && o.port;
 	const follow = joiner ? followFirst(o.port, {
-		onGone() { onConsole(enc.encode(GONE)); },
+		/* gone from the hub's list, but a hybrid port still reaches it over the BroadcastChannel */
+		onGone() { onConsole(enc.encode(firstMac && o.port.local?.includes(firstMac) ? GONEDIRECT : GONE)); },
 		onBack() { bootAgain(BACK); },
 		onReturned() { onConsole(enc.encode(RETURNED)); },
-		onLost() { onConsole(enc.encode(LOST)); },
+		/* a hybrid port still reaches the nodes of this browser (host/ether.mjs `local`) */
+		onLost() { onConsole(enc.encode(o.port.local?.length ? LOSTHUB : LOST)); },
 		onLinked() { onConsole(enc.encode(LINKED)); },
 		onNewFirst() { bootAgain(NEWFIRST); },
 	}) : null;

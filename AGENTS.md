@@ -95,7 +95,11 @@ something it states, change the statement in the same piece of work.
     `close()`), and the kernel never knows which transport is behind it.
     Two transports implement the port: `BroadcastChannel` (tabs and
     workers of one browser, no server at all) and a WebSocket to the hub
-    server's learning switch (any device that can open the page). The grid
+    server's learning switch (any device that can open the page); a
+    page with a hub behind it composes them into one *hybrid* port
+    (frames between nodes of the same browser over `BroadcastChannel`,
+    the rest over the WebSocket, the hub the authority on who is in the
+    grid; `host/ether.mjs`). The grid
     runs 9front's real IP stack and protocols on top; addresses come from
     9front's own DHCP server on the grid's first node, not from the host.
 12. **Userland**: unmodified 9front arm64 binaries, taken from an official
@@ -107,6 +111,31 @@ something it states, change the statement in the same piece of work.
 `host/node.mjs` (`runNode`) runs one node, as a tab's worker and the CLI
 (`node host/cli.mjs --hub URL --grid ID --key K --role R`, a first node
 `[--state DIR]`) do.
+
+- **Transport** (`web/app.mjs`): a page with a hub behind it runs the
+  hybrid port (`host/ether.mjs`): every node keeps its WebSocket and its
+  hello on the hub, whose peers list is the grid view, the source of
+  `/lib/ndb/grid` and what `host/follow.mjs` follows; the port's state
+  is the WebSocket's. Its `BroadcastChannel` side (`9tab.ether.<grid>`,
+  presence on `9tab.grid.<grid>`) knows the other nodes of this browser
+  by their presence: a MAC is *local* from its first announce until its
+  bye or expiry. A unicast frame to a local MAC goes over
+  `BroadcastChannel` only, one to a MAC in the hub's list through the hub
+  only, any other (and broadcast, multicast) both ways; the hub's copy of
+  a local node's broadcast or multicast frame is dropped, and unicast
+  from the hub is always delivered (a local sender used the hub only
+  because it did not know this node as local), so nothing is lost for
+  stale knowledge but frames to a node that is gone or frozen, for at
+  most the presence expiry (15 s), and only a unicast frame to a MAC
+  neither side knows yet comes twice. The page fragment `direct=0`
+  sends every frame through the hub (WebSocket only). A page with no hub:
+  `BroadcastChannel` only. The CLI: WebSocket only (Node's
+  `BroadcastChannel` reaches only its own process). A hub page and a
+  no-hub page of one origin and grid share the channel names on
+  purpose: a tab that did not find the hub still reaches the nodes of
+  its browser, and they it. The grid view's transport line says which
+  of the three a node runs and how many nodes of this browser it reaches
+  directly; its counters split the frames by path (direct, hub, both).
 
 - **Kernel**: a node runs user code with kwemu's JIT
   (`build/9tab-jit.wasm`) unless the page fragment says `jit=0` or the
@@ -238,7 +267,12 @@ something it states, change the statement in the same piece of work.
   the grid while the joiner is connected (it may only be unreachable:
   its own link dropped, its tab was frozen), the joiner's console says
   so (`the first node has left the grid: programs that use the root will
-  wait ...`), and its programs that use the root wait. When a first
+  wait ...`), and its programs that use the root wait; when the joiner's
+  hybrid port still reaches the first node directly (its hub link
+  dropped, as both of a browser's tabs' do when its network goes, and
+  the joiner was back first), it says `the hub server no longer lists the
+  first node, but this node still reaches it directly in this browser:
+  carrying on ...` instead, and its programs go on. When a first
   node is back with the `boot` the joiner knew, it is the same kernel
   with its connections: `the first node is back: carrying on`, and the
   joiner carries on (a root connection that died meanwhile is found by
@@ -247,7 +281,10 @@ something it states, change the statement in the same piece of work.
   node is back: booting again`, and the joiner boots again. When the joiner's own link goes (its
   WebSocket drops; its BroadcastChannel presence finds its worker was
   frozen) its console says `this node has lost its connection to the
-  grid: reconnecting`, and `this node is connected to the grid again`
+  grid: reconnecting` (a hybrid port that still reaches nodes of its
+  browser: `this node has lost its connection to the hub server:
+  reconnecting; the nodes in this browser are still reached directly`,
+  and frames to them keep flowing), and `this node is connected to the grid again`
   once it is back; meanwhile it says nothing about the first node, and
   it does not reboot: 9front's TCP keeps the root connection through
   a short outage (the first node's side, accepted by aux/listen, has
@@ -269,7 +306,7 @@ something it states, change the statement in the same piece of work.
 - **Joining** is opening the join URL, which the grid page's QR code
   encodes: `<origin>/join#grid=<id>&key=<secret>&role=<cpu|term>`
   (`&screen=0`: a terminal without a screen; `&keys=raw`: every key a
-  scancode).
+  scancode; `&direct=0`: every frame through the hub).
   Everything after `#` stays in the browser; the key leaves the node only
   as dp9ik inside 9front's protocols.
 - **The hub server** is deliberately dumb: it serves the static site
@@ -359,8 +396,8 @@ something it states, change the statement in the same piece of work.
   redirects to `/join`.
 - **Node pages** behave like good tabs: screen wake lock while visible,
   rejoin with backoff when the socket drops or the page becomes visible
-  again, a `bye` on `pagehide` (on BroadcastChannel the page posts it
-  itself). Every node page shows its own console and the shared grid view
+  again, a `bye` on `pagehide` (on BroadcastChannel, alone or hybrid,
+  the page posts the presence `bye` itself). Every node page shows its own console and the shared grid view
   (who is here, role, address, device), fed by the peers list (hub) or a
   presence channel (`BroadcastChannel`); a node's address is learnt from
   its own frames (`host/ipwatch.mjs`) and published as `device.ip`. A

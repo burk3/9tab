@@ -136,7 +136,7 @@ async function landing(f) {
 	start.addEventListener('click', () => {
 		askPersist();
 		const { grid, key } = newGrid();
-		const p = { grid, key, role: 'first', name: defaultName('first'), conf: f.conf, jit: f.jit, screen: f.screen, rawKeys: f.rawKeys };
+		const p = { grid, key, role: 'first', name: defaultName('first'), conf: f.conf, jit: f.jit, screen: f.screen, rawKeys: f.rawKeys, direct: f.direct };
 		history.replaceState(null, '', '#' + toFragment(p));
 		current = location.hash;
 		runNode(p, true);
@@ -178,7 +178,7 @@ async function landing(f) {
 	/** @param {import('./stateidb.mjs').SavedGrid} g */
 	function resume(g) {
 		askPersist();
-		const p = { grid: g.grid, key: g.key, role: 'first', name: g.name || defaultName('first'), conf: g.conf ?? '', jit: f.jit };
+		const p = { grid: g.grid, key: g.key, role: 'first', name: g.name || defaultName('first'), conf: g.conf ?? '', jit: f.jit, direct: f.direct };
 		history.replaceState(null, '', '#' + toFragment(p));
 		current = location.hash;
 		runNode(p, false);
@@ -217,7 +217,7 @@ function joinProblem(text) {
 // ---- the node ----
 
 /**
- * @param {{ grid: string, key: string, role: string, name: string, conf: string, jit?: boolean, screen?: boolean, rawKeys?: boolean }} p
+ * @param {{ grid: string, key: string, role: string, name: string, conf: string, jit?: boolean, screen?: boolean, rawKeys?: boolean, direct?: boolean }} p
  * @param {boolean} fresh  this tab just created the grid
  */
 async function runNode(p, fresh) {
@@ -246,6 +246,8 @@ async function runNode(p, fresh) {
 			await saveGrid(p);
 		} catch { /* no storage here: the node's console says its files are not saved */ }
 	}
+	/* with a hub: the hub for the grid and BroadcastChannel to the nodes of this browser, unless direct=0 */
+	const transport = hub ? (p.direct === false ? 'ws' : 'hybrid') : 'bc';
 	const graphical = wantsScreen(p);
 	const scr = graphical ? screenView({ rawKeys: !!p.rawKeys }) : null;
 	/* the node's snarf and this device's clipboard (web/clip.mjs) */
@@ -301,7 +303,7 @@ async function runNode(p, fresh) {
 			st.net = m.state;
 			st.mac = m.mac;
 			st.portId = m.id;
-			ui.setNet(hub, st.net);
+			ui.setNet(transport, st.net, m.direct);
 			break;
 		case 'peers':
 			st.peers = Array.isArray(m.peers) ? m.peers : [];
@@ -331,14 +333,14 @@ async function runNode(p, fresh) {
 	worker.postMessage({
 		t: 'start', role: p.role, name: p.name, grid: p.grid,
 		conf: nodeConf({ role: p.role, name: p.name, grid: p.grid, key: p.key, conf: p.conf, screen: graphical }),
-		transport: hub ? 'ws' : 'bc', origin: location.origin, jit: p.jit !== false, persist: p.role === 'first',
+		transport, origin: location.origin, jit: p.jit !== false, persist: p.role === 'first',
 		hello: { name: p.name, role: p.role, device },
 		screen,
 	}, screen?.canvas ? [screen.canvas] : []);
 	cons.note(`9tab: node ${p.name} (${ROLE_LABEL[p.role]}) in grid ${shortGrid(p.grid)}, `
-		+ (hub ? 'over the hub server' : 'this browser only (no hub server)')
+		+ ({ hybrid: 'over the hub server, and directly to the nodes of this browser', ws: 'over the hub server only (direct=0)', bc: 'this browser only (no hub server)' })[transport]
 		+ (screen ? `; screen ${screen.width}×${screen.height}` : ''));
-	ui.setNet(hub, 'connecting');
+	ui.setNet(transport, 'connecting', null);
 
 	/** @param {string} s @param {string} [msg] */
 	function setState(s, msg = '') {
@@ -369,7 +371,12 @@ async function runNode(p, fresh) {
 			const k = s.kernel;
 			bits.push(`switches ${k.switches}`, `stacks ${k.started - k.freed + 1}`, `idles ${k.idles}`, `yields ${k.yields}`);
 		}
-		if (s && s.ether) bits.push(`ether tx ${s.ether.txFrames} rx ${s.ether.rxFrames}`);
+		if (s && s.ether) {
+			const e = s.ether;
+			/* a hybrid port: how many frames went each way (direct: BroadcastChannel; hub; both) */
+			bits.push(`ether tx ${e.txFrames} rx ${e.rxFrames}` + (e.txDirect === undefined ? ''
+				: ` (direct tx ${e.txDirect} rx ${e.rxDirect}, hub tx ${e.txHub} rx ${e.rxHub}, both tx ${e.txBoth})`));
+		}
 		ui.counters.textContent = bits.join(' · ');
 	}
 
@@ -402,8 +409,8 @@ async function runNode(p, fresh) {
 	wake();
 	addEventListener('pagehide', () => {
 		worker.postMessage({ t: 'close' });
-		// the worker may be gone before it says bye: on BroadcastChannel, say it for it
-		if (!hub && st.portId) {
+		// the worker may be gone before it says bye: on BroadcastChannel (alone or hybrid), say it for it
+		if (transport !== 'ws' && st.portId) {
 			try {
 				const bc = new BroadcastChannel('9tab.grid.' + p.grid);
 				bc.postMessage({ t: 'bye', id: st.portId });
@@ -564,10 +571,17 @@ function nodeView(p, hub, fresh, scr, clip, onExport) {
 			exportBtn.disabled = false;
 			exportBtn.textContent = "Export the grid's own files (.tar.gz)";
 		},
-		/** @param {boolean} hubbed @param {string} state */
-		setNet(hubbed, state) {
-			net.textContent = (hubbed ? 'hub server' : 'this browser only (BroadcastChannel)') + ' · '
-				+ (state === 'open' ? 'connected' : state === 'connecting' ? 'connecting…' : 'disconnected');
+		/**
+		 * @param {'hybrid'|'ws'|'bc'} transport
+		 * @param {string} state  the port's: the hub link's, unless 'bc'
+		 * @param {number | null | undefined} direct  hybrid: how many nodes of this browser are reached directly
+		 */
+		setNet(transport, state, direct) {
+			const link = state === 'open' ? 'connected' : state === 'connecting' ? 'connecting…' : 'disconnected';
+			if (transport === 'bc') net.textContent = 'this browser only (BroadcastChannel) · ' + link;
+			else if (transport === 'ws') net.textContent = 'hub server, every frame through it (direct=0) · ' + link;
+			else net.textContent = 'hub server · ' + link + ' · '
+				+ (direct ? `${direct === 1 ? '1 node' : direct + ' nodes'} of this browser reached directly` : 'nodes of this browser are reached directly');
 			net.dataset.state = state;
 		},
 		/** @param {any[]} peers @param {string} me */
@@ -614,7 +628,7 @@ if (page === 'join') {
 	else {
 		const role = f.role && JOIN_ROLES.includes(f.role) ? f.role : 'term';
 		const name = f.name ?? defaultName(role);
-		const p = { grid: f.grid, key: f.key, role, name, conf: f.conf, jit: f.jit, screen: f.screen, rawKeys: f.rawKeys };
+		const p = { grid: f.grid, key: f.key, role, name, conf: f.conf, jit: f.jit, screen: f.screen, rawKeys: f.rawKeys, direct: f.direct };
 		history.replaceState(null, '', '#' + toFragment(p));
 		current = location.hash;
 		runNode(/** @type {any} */ (p), false);
@@ -622,7 +636,7 @@ if (page === 'join') {
 } else if (f.ok) {
 	const role = f.role ?? 'term';
 	const name = f.name ?? defaultName(role);
-	const p = { grid: f.grid, key: f.key, role, name, conf: f.conf, jit: f.jit, screen: f.screen, rawKeys: f.rawKeys };
+	const p = { grid: f.grid, key: f.key, role, name, conf: f.conf, jit: f.jit, screen: f.screen, rawKeys: f.rawKeys, direct: f.direct };
 	if (!f.name || !f.role) history.replaceState(null, '', '#' + toFragment(p));
 	current = location.hash;
 	runNode(/** @type {any} */ (p), false);

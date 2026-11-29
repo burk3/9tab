@@ -26,7 +26,7 @@ A node's parameters are in the fragment, never in the path or query, so
 none of them reaches a server (a grid started in this browser is also
 saved in its IndexedDB, below):
 
-`#grid=<id>&key=<secret>&role=<first|cpu|term>&name=<sysname>&conf=<text>[&jit=0][&screen=0][&keys=raw]`
+`#grid=<id>&key=<secret>&role=<first|cpu|term>&name=<sysname>&conf=<text>[&jit=0][&screen=0][&keys=raw][&direct=0]`
 
 - `grid`: 128 random bits, base64url (22 characters or more). Not secret,
   but unguessable; it names the hub's switch (`/ether/<grid>`).
@@ -44,6 +44,10 @@ saved in its IndexedDB, below):
   programs that read `/dev/kbd`). Without it a key that types a character
   goes as that character.
 - `jit=0`: run user code interpreted.
+- `direct=0`: with a hub behind the page, send every frame through the
+  hub (the WebSocket port alone), for debugging and measuring. Without
+  it the node reaches the other nodes of this browser directly (below,
+  "Running it").
 - `conf`: extra boot configuration lines, URI-encoded, `\n`-separated.
   `#conf=selftest%3D1` on the front door starts a grid whose first node runs
   the kernel self-test.
@@ -115,7 +119,7 @@ Page to worker:
 
 | Message | Meaning |
 | --- | --- |
-| `{t:'start', role, name, grid, conf, transport:'ws'\|'bc', origin, jit, persist, hello:{name,role,device}, wasmUrl?, jitUrl?, rootUrl?}` | Run the node once (`host/node.mjs`). `persist` (a first node): keep its tree in IndexedDB and take its MAC from the grid's saved record. `conf` is the full boot configuration text (`nodeConf`, which carries the join key). `jit` (false for `#jit=0`): fetch and run the JIT kernel (`jitUrl`, default `build/9tab-jit.wasm`) if this worker can run the JIT, else the interpreter kernel (`wasmUrl`, default `build/9tab.wasm`); only the kernel that runs is fetched (`chooseKernel`), and a fallback is one `note`. A first node's root image is `rootUrl` when given, else the cheaper of `build/root.tar` and `build/root.tar.gz` (`fetchRootImage` in `host/rootfetch.mjs`); its manifest, `root.files.txt` beside it, is fetched at the same time, and the files it lists from `rootfiles/` beside it on first use (AGENTS.md "Root files on first use"). |
+| `{t:'start', role, name, grid, conf, transport:'hybrid'\|'ws'\|'bc', origin, jit, persist, hello:{name,role,device}, wasmUrl?, jitUrl?, rootUrl?}` | Run the node once (`host/node.mjs`). `persist` (a first node): keep its tree in IndexedDB and take its MAC from the grid's saved record. `conf` is the full boot configuration text (`nodeConf`, which carries the join key). `jit` (false for `#jit=0`): fetch and run the JIT kernel (`jitUrl`, default `build/9tab-jit.wasm`) if this worker can run the JIT, else the interpreter kernel (`wasmUrl`, default `build/9tab.wasm`); only the kernel that runs is fetched (`chooseKernel`), and a fallback is one `note`. A first node's root image is `rootUrl` when given, else the cheaper of `build/root.tar` and `build/root.tar.gz` (`fetchRootImage` in `host/rootfetch.mjs`); its manifest, `root.files.txt` beside it, is fetched at the same time, and the files it lists from `rootfiles/` beside it on first use (AGENTS.md "Root files on first use"). |
 | `{t:'input', data}` | Console input, a string or `Uint8Array`. |
 | `start`'s `screen: {width, height, canvas?}` | A terminal's screen: its size, and the page canvas's `OffscreenCanvas` (transferred), which the worker draws the kernel's changed rectangles into; without one the worker posts `blit`s. |
 | `{t:'mouse', x, y, b}` | The mouse, absolute, in screen pixels; `b`: Plan 9 buttons (1, 2, 4; 8, 16 the wheel). |
@@ -127,7 +131,7 @@ Page to worker:
 | `{t:'visible'}` | The page became visible: reconnect the hub socket now. |
 | `{t:'flush'}` | The page was hidden: save the first node's changes now. |
 | `{t:'export'}` | Send the grid's own files (what differs from the root image: `ownFiles`) as a `.tar.gz` (`export` back). |
-| `{t:'close'}` | The page is going away: save the first node's changes, close the port (sends `bye`), stop the kernel. On BroadcastChannel the page also posts the `bye` itself. |
+| `{t:'close'}` | The page is going away: save the first node's changes, close the port (sends `bye`), stop the kernel. On BroadcastChannel (alone or hybrid) the page also posts the presence `bye` itself. |
 
 Worker to page:
 
@@ -143,7 +147,7 @@ Worker to page:
 | `{t:'blit', x, y, w, h, rgba}` | Only without OffscreenCanvas: changed pixels for the page to draw (`rgba` an `ArrayBuffer`, transferred). |
 | `{t:'stats', uptime, kernel, ether}` | Every second: uptime in ms, `kernel.stats` counters (no event log), `port.stats`. |
 | `{t:'peers', peers, me}` | The grid: `port.peers`, and this node's MAC. |
-| `{t:'net', state, mac, id}` | Ether port state: `connecting` (WebSocket: not connected; BroadcastChannel: hearing the others again after this worker was frozen), `open`, `closed`; `id` is the port's presence id (BroadcastChannel), which the page uses to say `bye` for the worker at `pagehide`. |
+| `{t:'net', state, mac, id, direct}` | Ether port state: `connecting` (WebSocket and hybrid: the hub is not connected; BroadcastChannel: hearing the others again after this worker was frozen), `open`, `closed`; `id` is the port's presence id (BroadcastChannel, alone or hybrid), which the page uses to say `bye` for the worker at `pagehide`; `direct` (hybrid, else null) how many nodes of this browser it reaches directly, sent again whenever that changes. |
 | `{t:'export', data, files, bytes, gone}` or `{t:'export', error}` | The grid's own files as a `.tar.gz` (`Uint8Array`, transferred; `files` and `bytes` in it, `gone`: the image's paths removed, which a tar cannot hold), or why not. |
 | `{t:'snarf', text}` | The kernel wrote `/dev/snarf` (rio's snarf, or a program): the node's new snarf text, for this device's clipboard. |
 | `{t:'address', ip}` | The node's IPv4 address, learnt from its own frames (`host/ipwatch.mjs`); it is also in the hello's `device.ip`, so the grid view shows it. |
@@ -160,7 +164,13 @@ address the phone can reach.
 
 With the hub server, nodes on any device that can reach it join over a
 WebSocket to its switch, and the grid panel comes from the hub's peers
-list. On any plain static file server (serve the repository root and open
+list. Nodes in tabs of one browser also reach each other directly over
+`BroadcastChannel` (the hybrid port, `host/ether.mjs`; AGENTS.md "Grid
+and join", Transport): their frames to each other never go to the hub,
+and keep flowing while the hub is unreachable; the grid panel's
+transport line says how many nodes of this browser a node reaches so,
+and the counters under the console split its frames into direct, hub
+and both. `#direct=0` turns that off. On any plain static file server (serve the repository root and open
 `/web/`), there is no hub: the page notices (`/api/grid/<id>` does not
 answer JSON), nodes use `BroadcastChannel`, and only tabs of the same
 browser can join; the join link then points at `join.html`. The root's
