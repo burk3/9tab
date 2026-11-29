@@ -9,7 +9,7 @@ tab is the file, auth, DHCP and cpu server; other tabs and devices join as
 cpu servers or terminals with rio. It is largely written by an AI, with a
 human steering and checking.
 
-Site: <https://9tab.us/>. Public grid hub: <https://grid.9tab.us/>.
+Site: <https://9tab.us/>. Public grid hub: <https://grid.9tab.us/>. Source: <https://github.com/burk3/9tab>.
 
 ## What you need
 
