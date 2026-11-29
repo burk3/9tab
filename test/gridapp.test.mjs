@@ -201,9 +201,11 @@ describe(`the grid program on a terminal's screen${JIT ? " (JIT)" : ""}`, { skip
 		term.k.text("for(w in /dev/wsys/*) if(~ `{cat $w/label} grid){ echo current >$w/wctl; echo resize -r 161 0 321 200 >$w/wctl }\n");
 		await term.until(() => s.at(400, 100) === RIOGREY, 20000, "the grid's window narrower");
 		await term.until(() => kinds(s) === "shell term", 20000, `the rows redrawn (${kinds(s)})`);
-		/* each row ends at the window's new right edge: 321 - border 4 - margin 6 */
-		const r = rows(s)[0];
-		assert.equal(s.at(321 - 4 - 6 - 1, mid(r)), EDGE);
+		/* each row ends at the window's new right edge: 321 - border 4 - margin 6 (the screen
+		   gets the redraw in pieces, so the rows of the old width may show for a moment) */
+		const edge = () => s.at(321 - 4 - 6 - 1, mid(rows(s)[0]));
+		await term.until(() => kinds(s) === "shell term" && edge() === EDGE, 20000, `the rows' new edge (${edge()})`);
+		assert.equal(edge(), EDGE);
 		png("grid-screen-narrow.png");
 	});
 

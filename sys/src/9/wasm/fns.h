@@ -14,6 +14,7 @@ HOSTIMPORT(host_wallclock)	double	host_wallclock(void);
 HOSTIMPORT(host_random)	void	host_random(u32int, u32int);
 HOSTIMPORT(host_cons_read)	int	host_cons_read(u32int, u32int);
 HOSTIMPORT(host_idle)	void	host_idle(double);
+HOSTIMPORT(host_yield)	int	host_yield(void);
 HOSTIMPORT(host_switch)	void	host_switch(int, int);
 HOSTIMPORT(host_stack_free)	void	host_stack_free(int);
 HOSTIMPORT(host_conf)	int	host_conf(u32int, u32int);
@@ -97,6 +98,7 @@ extern void selftestip(void);
 
 /* trap.c, mmu.c: user mode on kwemu */
 extern void trapinit(void);
+extern void slicewake(void);
 extern void fpuread(Proc*, FPsave*);
 extern void fpuwrite(Proc*, FPsave*);
 extern void mmuflushva(uintptr);

@@ -140,7 +140,9 @@ describe(`mandel -w on a node's console${JIT ? " (JIT)" : ""}`, { skip: skip ?? 
 		const tiles = [{ x0: 0, y0: 0, x1: 64, y1: 48 }, { x0: 10, y0: 20, x1: 13, y1: 21 }];
 		const req = tiles.map((r, i) => `T 7 ${i} ${r.x0} ${r.y0} ${r.x1} ${r.y1} ${v.iter} ${hex(v.xmin)} ${hex(v.ymax)} ${hex(v.step)}\n`).join("");
 		n.tree.writeFile(`${HOME}/mreq`, req, { uid: "glenda", gid: "glenda" });
-		assert.equal(await n.run("mandel -w <$home/mreq >$home/mrep; echo $status"), "\n");
+		/* rc waits for mandel's main proc only; its writer proc may still be writing the last replies */
+		const done = "; while(ps | grep -s ' mandel$') sleep 1";
+		assert.equal(await n.run("mandel -w <$home/mreq >$home/mrep; echo $status" + done), "\n");
 		const b = n.tree.readFile(`${HOME}/mrep`);
 		const td = new TextDecoder();
 		let o = b.indexOf(10) + 1;
@@ -162,7 +164,7 @@ describe(`mandel -w on a node's console${JIT ? " (JIT)" : ""}`, { skip: skip ?? 
 		/* C drops the requests of earlier renders still waiting; later ones are answered */
 		const many = Array.from({ length: 30 }, (_, i) => `T 1 ${i} 0 0 64 64 250 ${hex(v.xmin)} ${hex(v.ymax)} ${hex(v.step)}\n`).join("");
 		n.tree.writeFile(`${HOME}/mreq2`, many + "C 2\n" + `T 2 0 0 0 2 2 250 ${hex(v.xmin)} ${hex(v.ymax)} ${hex(v.step)}\n`, { uid: "glenda", gid: "glenda" });
-		assert.equal(await n.run("mandel -w <$home/mreq2 >$home/mrep2; echo $status"), "\n");
+		assert.equal(await n.run("mandel -w <$home/mreq2 >$home/mrep2; echo $status" + done), "\n");
 		const per = {};
 		const b2 = n.tree.readFile(`${HOME}/mrep2`);
 		for (let p = b2.indexOf(10) + 1; p < b2.length;) {

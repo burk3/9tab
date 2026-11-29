@@ -4,9 +4,13 @@
  * userloop on its own kernel stack, running its arm64 code with
  * kwemu's kw_run and handling each event as 9front arm64's trap.c
  * handles the exception: system calls, faults, notes.  The budget is
- * the preemption: at each slice end the clock and the IRQ word are
- * polled, the scheduler may run something else, and at least every
- * Yieldms the host's event loop gets a turn.
+ * the preemption: a slice is the CPU's next budget instructions of
+ * user code, whatever process runs them and however many system calls
+ * come between, and the budget follows the CPU's speed so that a busy
+ * slice takes about Slicens.  At each slice end the clock and the IRQ
+ * word are polled, the host gives its event loop a turn when one is
+ * due (host_yield: the host keeps the time of turns), and the
+ * scheduler may run something else.
  *
  * A Proc's user registers are its struct kw_regs (Proc.kwregs, FP
  * included).  While the kernel handles an event they are also in the
@@ -28,8 +32,9 @@
 #define USPSRMASK	(0xFULL<<28)
 
 enum {
-	Slice	= 1000000,	/* instructions between clock checks */
-	Yieldms	= 20,		/* longest time without a host turn */
+	Slicens	= 500000,	/* a busy slice, ns */
+	Minbudget	= 5000,	/* instructions in a slice */
+	Maxbudget	= 8000000,
 
 	/* Ureg.type, ESR-style (emu/KERNEL.md) */
 	EcSvc	= 0x15,
@@ -41,6 +46,8 @@ enum {
 
 static uchar kwcpustore[KW_CPU_SIZE] __attribute__((aligned(4096)));
 struct kw_cpu *kwcpu;
+static uvlong budget = 1000000;	/* instructions in a slice */
+static uvlong slicestart;	/* fastticks: the slice began (or the CPU last woke) */
 
 static char *traps[64] = {
 	[0x00]	"sys: trap: unknown",
@@ -64,6 +71,7 @@ trapinit(void)
 	kw_cpu_init(kwcpu);
 	kwcpu->phys_base = 0;
 	kwcpu->irq_pending = &hostirqs;
+	kwcpu->budget = budget;
 	m->mmupgd = 0;
 }
 
@@ -142,24 +150,70 @@ syscall(Ureg *ureg)
 }
 
 /*
- * The slice ended or an interrupt is pending: take interrupts and
- * timers, give the host a turn now and then, maybe let another
- * process run.
+ * The CPU was idle until now: the slice's time starts again, so that
+ * the budget measures only busy time (idlehands).
+ */
+void
+slicewake(void)
+{
+	slicestart = fastticks(nil);
+}
+
+/*
+ * The budget for the next slice, from how long this one took: budget
+ * instructions in ns, scaled to Slicens, at most a factor of 4 at a
+ * time (a slice that compiled code or waited on the host is slow).
+ */
+static void
+slicetime(uvlong ns)
+{
+	uvlong b;
+
+	if(ns == 0)
+		ns = 1;
+	b = budget * Slicens / ns;
+	if(b > budget*4)
+		b = budget*4;
+	if(b < budget/4)
+		b = budget/4;
+	if(b < Minbudget)
+		b = Minbudget;
+	if(b > Maxbudget)
+		b = Maxbudget;
+	budget = b;
+}
+
+/*
+ * The slice ended: take interrupts and timers, give the host a turn
+ * when one is due, maybe let another process run.
  */
 static void
 sliceend(Ureg *ureg)
 {
-	static uvlong lastyield;
 	uvlong now;
 
+	now = fastticks(nil);
+	if(now > slicestart)
+		slicetime(now - slicestart);
 	hostpoll();
 	clockpoll1(ureg);
-	now = fastticks(nil);
-	if(now - lastyield >= (uvlong)Yieldms*1000000 || now < lastyield){
-		lastyield = now;
-		host_idle(0);
+	if(host_yield()){
 		hostpoll();
+		now = fastticks(nil);
 	}
+	kwcpu->budget = budget;
+	slicestart = now;
+	if(up->delaysched || anyhigher()){
+		m->readied = nil;
+		sched();
+	}
+}
+
+/* an interrupt is pending: take it, maybe let another process run */
+static void
+intrend(void)
+{
+	hostpoll();
 	if(up->delaysched || anyhigher()){
 		m->readied = nil;
 		sched();
@@ -209,9 +263,12 @@ event(int ev, Ureg *ureg)
 		postnote(up, 1, traps[type], NDebug);
 		break;
 	case KW_EV_BUDGET:
-	case KW_EV_INTERRUPT:
 		ureg->type = 1ULL<<32;
 		sliceend(ureg);
+		break;
+	case KW_EV_INTERRUPT:
+		ureg->type = 1ULL<<32;
+		intrend();
 		break;
 	default:
 		panic("kw_run: event %d", ev);
@@ -242,7 +299,6 @@ userloop(Ureg *start)
 		if(up->mmuroot == nil || m->mmupgd != up->mmuroot->pa)
 			mmuswitch(up, 0);
 		kw_clear_reservation(kwcpu);
-		kwcpu->budget = Slice;
 		spllo();
 		ev = kw_run(kwcpu, r);
 		regs2ureg(r, &ureg);

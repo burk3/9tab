@@ -63,7 +63,7 @@ import { host9pImports } from "./host9p.mjs";
  * @property {(bytes: Uint8Array|string) => void} input  console input
  * @property {Promise<ExitResult>} exited
  * @property {() => void} stop  stop the instance at its next suspension
- * @property {{switches: number, started: number, freed: number, idles: number, yields: number, events: Array<[string, number]>, ether: EtherCounters}} stats
+ * @property {{switches: number, started: number, freed: number, idles: number, yields: number, slices: number, events: Array<[string, number]>, ether: EtherCounters}} stats
  * @property {WebAssembly.Memory} memory
  * @property {(x: number, y: number, buttons: number) => void} mouse  absolute mouse state (buttons: 1, 2, 4; 8, 16 scroll)
  * @property {(code: string, down: boolean) => boolean} key  a physical key (KeyboardEvent.code); false if it has no scancode
@@ -88,26 +88,43 @@ const TEXTBATCH = 8;
 const KEYPACEMS = 10;
 /** Dirty rectangles kept separate before they are merged into one. */
 const MAXDIRTY = 16;
+/** Least time between two flushes of changed pixels to the screen, ms. */
+const FLUSHMS = 4;
 /** Received frames the host holds for the kernel; more are dropped. */
 const ETHERQ = 8192;
 const MAXEVENTS = 4096;
-/** Longest run of stack switches without returning to the host event loop, ms. */
-const YIELDMS = 20;
+/**
+ * Longest the host's event loop goes without a turn while the kernel
+ * runs, ms: a frame, a 9P reply or a key that comes in meanwhile waits
+ * at most this long (and a slice, trap.c's Slicens) for the kernel.
+ */
+const TURNMS = 1;
 
 /**
- * Run fn as a task of its own once the tasks already queued have run.
- * In a browser that is a background-priority task (scheduler.postTask),
- * which the event loop runs only once nothing else waits, so the frames
- * that came in during a busy kernel's run are taken first (in Chromium,
- * a terminal computing while it farms out work over rcpu saw its round
- * trips halve against setTimeout(0)). Under Node, and where there is no
- * scheduler, setTimeout(0).
+ * Run fn as a task of its own once the tasks already queued have run:
+ * a host turn. It must cost little, since a busy kernel takes one every
+ * TURNMS (a JSPI suspension and resumption with the task: about 1 us
+ * under Node, 2 to 3 us in Chromium's workers). Under Node setImmediate
+ * (after the event loop's I/O poll). In a browser a background-priority
+ * scheduler.postTask task, which runs once the tasks already waiting
+ * (received frames, the page's input) have run; else a MessageChannel
+ * message. Never setTimeout(0): its least delay is 1 ms, 4 ms nested in
+ * browsers, and a timer tick (15.6 ms) on Windows.
  * @type {(fn: () => void) => void}
  */
-const BACKGROUND = !!globalThis.scheduler?.postTask && typeof setImmediate !== "function";
-const task = BACKGROUND
-	? (fn) => { globalThis.scheduler.postTask(fn, { priority: "background" }); }
-	: (fn) => { setTimeout(fn, 0); };
+const task = (() => {
+	if (typeof setImmediate === "function") return (fn) => { setImmediate(fn); };
+	if (globalThis.scheduler?.postTask)
+		return (fn) => { globalThis.scheduler.postTask(fn, { priority: "background" }); };
+	if (typeof MessageChannel === "function") {
+		const mc = new MessageChannel();
+		/** @type {Array<() => void>} */
+		const q = [];
+		mc.port1.onmessage = () => { q.shift()?.(); };
+		return (fn) => { q.push(fn); mc.port2.postMessage(0); };
+	}
+	return (fn) => { setTimeout(fn, 0); };
+})();
 
 /** @returns {Promise<never>} */
 function never() {
@@ -175,7 +192,7 @@ export async function boot(opts) {
 	const etherq = [];
 	let etherqHead = 0;
 	const etherStats = { txFrames: 0, txBytes: 0, rxFrames: 0, rxBytes: 0, rxDropped: 0, rxQueueMax: 0 };
-	const stats = { switches: 0, started: 0, freed: 0, idles: 0, yields: 0, events: /** @type {Array<[string, number]>} */ ([]), ether: etherStats };
+	const stats = { switches: 0, started: 0, freed: 0, idles: 0, yields: 0, slices: 0, events: /** @type {Array<[string, number]>} */ ([]), ether: etherStats };
 	/** @type {(id: number) => Promise<void>} */
 	let procEntry;
 	const screen = opts.screen ?? null;
@@ -185,6 +202,9 @@ export async function boot(opts) {
 	let dirty = [];
 	/** @type {ReturnType<typeof setTimeout>|null} */
 	let flushTimer = null;
+	/** a flush is due (a task or flushTimer) */
+	let flushPending = false;
+	let lastFlush = -Infinity;
 	/** @type {number[][]} [x, y, buttons], oldest first */
 	const mouseq = [];
 	/** the buttons of the last mouse event the kernel took */
@@ -216,7 +236,6 @@ export async function boot(opts) {
 		if (ether && ether.onframe === onEtherFrame) ether.onframe = null;
 		etherq.length = 0;
 		// what the kernel drew last (a boot failure, powering off) stays on the screen
-		if (flushTimer !== null) clearTimeout(flushTimer);
 		if (paceTimer !== null) clearTimeout(paceTimer);
 		flushScreen();
 		resolveExit(r);
@@ -247,8 +266,11 @@ export async function boot(opts) {
 
 	/** Give the screen the pixels of the dirty rectangles. */
 	function flushScreen() {
+		if (flushTimer !== null) clearTimeout(flushTimer);
 		flushTimer = null;
+		flushPending = false;
 		if (!fb || !screen || dirty.length === 0) return;
+		lastFlush = performance.now();
 		const m = u8();
 		for (const [x0, y0, x1, y1] of dirty) {
 			const w = x1 - x0, h = y1 - y0;
@@ -288,7 +310,13 @@ export async function boot(opts) {
 			const b = dirty.reduce((a, d) => [Math.min(a[0], d[0]), Math.min(a[1], d[1]), Math.max(a[2], d[2]), Math.max(a[3], d[3])]);
 			dirty = [b];
 		}
-		if (flushTimer === null) flushTimer = setTimeout(flushScreen, 0);
+		if (!flushPending) {
+			// at the next host turn, or FLUSHMS after the last flush
+			flushPending = true;
+			const wait = lastFlush + FLUSHMS - performance.now();
+			if (wait <= 0) task(flushScreen);
+			else flushTimer = setTimeout(flushScreen, wait);
+		}
 	}
 
 	function raiseInput() {
@@ -405,9 +433,21 @@ export async function boot(opts) {
 				stats.idles++;
 				return new Promise((resolve) => {
 					idleWake = resolve;
-					if (ms === 0 && BACKGROUND) task(wakeIdle);
+					if (ms === 0) task(wakeIdle);
 					else if (ms >= 0) idleTimer = setTimeout(wakeIdle, ms);
 				});
+			}),
+			host_yield: new WebAssembly.Suspending(() => {
+				if (result) return never();
+				stats.slices++;
+				const now = performance.now();
+				if (now - lastYield < TURNMS) return 0;
+				lastYield = now;
+				stats.yields++;
+				return new Promise((resolve) => task(() => {
+					lastYield = performance.now();
+					if (!result) resolve(1);
+				}));
 			}),
 			host_switch: new WebAssembly.Suspending((from, to) => {
 				if (result) return never();
@@ -426,9 +466,9 @@ export async function boot(opts) {
 				}
 				// Switches resolve promises (microtasks); a kernel that never
 				// idles would starve the host's timers and input, so every
-				// YIELDMS the next stack runs from a macrotask instead.
+				// TURNMS the next stack runs from a host turn instead.
 				const now = performance.now();
-				if (now - lastYield >= YIELDMS) {
+				if (now - lastYield >= TURNMS) {
 					lastYield = now;
 					stats.yields++;
 					task(() => {

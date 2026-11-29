@@ -128,8 +128,10 @@ idlehands(void)
 			ms = 0;
 		else
 			ms = (double)(deadline - now) / 1e6;
-		if(ms != 0)
+		if(ms != 0){
 			host_idle(ms);
+			slicewake();
+		}
 	}
 	hostpoll();
 	clockpoll();

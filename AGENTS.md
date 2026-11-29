@@ -344,6 +344,7 @@ Imports (module `9back`; all pointers `u32`, `ptr,len` name bytes in kernel memo
 | `host_random` | no | `(ptr, len)` | Cryptographically random bytes. |
 | `host_cons_read` | no | `(ptr, len) -> i32` | Take up to `len` pending console input bytes; 0 if none. |
 | `host_idle` | **yes** | `(timeout_ms: f64)` | Park until the IRQ word is non-zero or the timeout passes (`<0`: no timeout). |
+| `host_yield` | **yes** | `() -> i32` | Called at every slice end: when the host's event loop has had no turn for `TURNMS`, give it one (one host task) and return 1; else return 0 at once, without suspending. |
 | `host_switch` | **yes** | `(from: i32, to: i32)` | Suspend stack `from`, resume stack `to`; an unstarted `to` is entered through `proc_entry`. |
 | `host_stack_free` | no | `(id: i32)` | Stack `id` will never run again; the host forgets it. |
 | `host_conf` | no | `(ptr, len) -> i32` | Copy the boot configuration (plan9.ini-style `key=value\n` text) into the buffer; returns its full length. |
@@ -439,15 +440,31 @@ move with the same buttons; a button change is never merged away.
 | `host_kbd_text` | no | `(ptr, len) -> i32` | Take up to `len` bytes of text (UTF-8, whole runes only) from the head of the key stream; returns the count, 0 when the head is scancodes, the stream is empty, or until the next pacing step. |
 
 Switches resolve promises, so a kernel that never idles would run on
-microtasks alone; the host therefore resumes the next stack from a
-macrotask at least every 20 ms (`YIELDMS` in `host/kernel.mjs`; in a browser a
-background-priority `scheduler.postTask` task, so the frames that came
-in meanwhile are taken first, else `setTimeout(0)`), and the
-kernel takes interrupts and timers on every pass through the scheduler
-stack (after the stopped Proc is off `up`) and in idle. User code runs in
-slices of kwemu's budget; each slice end polls the IRQ word and the clock
-and, at least every 20 ms, calls `host_idle(0)` (the same kind of task) so that the host's event
-loop runs even while a program spins. `boot({ jit: true })` with
+microtasks alone, and what the host receives meanwhile (frames, 9P
+replies, keys) waits for the event loop. The host keeps the time of
+the event loop's turns: once `TURNMS` (1 ms, `host/kernel.mjs`) has
+passed since the last, the next switch resumes its stack from a host
+task, and `host_yield` (called at every slice end) suspends for one.
+A host task is cheap and never a timer: `setImmediate` under Node
+(after the I/O poll), in a browser a background-priority
+`scheduler.postTask` task (it runs once the tasks already waiting, the
+frames that came in, have run), else a `MessageChannel` message; a turn
+costs about 1 us under Node and 2 to 3 us in a Chromium worker (a JSPI
+suspension and resumption with the task), so a busy kernel spends
+about 1% of its time in turns. The kernel takes interrupts and timers
+on every pass through the scheduler stack (after the stopped Proc is
+off `up`) and in idle. User code runs in slices of kwemu's budget
+(`sys/src/9/wasm/trap.c`): a slice is the CPU's next `budget`
+instructions of user code, whichever processes run them and however
+many system calls come between (`kwcpu->budget` carries over), so a
+loop of system calls ends slices too; after each slice the budget is
+scaled (at most 4 times up or down, 5000 to 8M instructions) so that
+a busy slice takes `Slicens` (0.5 ms) of busy time (time idle is not
+counted: `slicewake`). Each slice end polls the IRQ word and the clock,
+calls `host_yield`, and may reschedule. So a busy node takes what came
+in within about 1.5 ms. The host also hands the screen its changed
+pixels from a host task, at most every `FLUSHMS` (4 ms; closer flushes
+wait on a timer). `boot({ jit: true })` with
 `build/9back-jit.wasm` provides the JIT host below (`createJitHost`).
 
 JIT host (only when the kernel links `build/kwemu-jit.o`; import module

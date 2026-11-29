@@ -157,10 +157,11 @@ the old instruction until `kw_flush_tlb_range` of its page. Cases:
   In 9back nothing else can write the word *during* `kw_run`: the memory
   is not shared and the host's JavaScript runs only while the kernel is
   suspended. So the budget is the preemption: run user code in slices
-  (1-4 M instructions is 2-8 ms interpreted, less compiled), check the
-  clock and devices at each `KW_EV_BUDGET`, and yield to the host
-  regularly (`host_idle` with a short timeout) so that its event loop,
-  timers, network and the JIT's garbage collection run.
+  (1 M instructions is about 8 ms interpreted, 1-2 ms compiled; 9back
+  scales the budget to 0.5 ms and carries it across system calls), check
+  the clock and devices at each `KW_EV_BUDGET`, and yield to the host
+  regularly (`host_yield`, every 1 ms) so that its event loop, timers,
+  network and the JIT's garbage collection run.
 
 ## Measured costs
 
