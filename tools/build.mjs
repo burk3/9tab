@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Build build/9tab.wasm: the 9front kernel (sys/), its libc/libsec
 // subset and the wasm architecture, compiled with `zig cc` for
-// wasm64-freestanding and linked with zig's wasm-ld.
+// wasm64-freestanding and linked with zig's wasm-ld (build/9tab64.wasm,
+// build/9tab64-jit.wasm), then lowered to a 32-bit memory and table with
+// Binaryen's wasm-opt (build/9tab.wasm, build/9tab-jit.wasm; WASM_OPT,
+// tools/getbinaryen.mjs findWasmOpt).
 //
 //	node tools/build.mjs [-v] [-j N] [clean]
 //
@@ -23,12 +26,17 @@ import { loadRootSource, OVERLAY } from "./rootsrc.mjs";
 import { seedPath } from "./mkseedroot.mjs";
 import crypto from "node:crypto";
 import { MEMSIZE, BOOTSTACK, cflags, findZig, irSteps } from "./cflags.mjs";
+import { findWasmOpt, HOWTO } from "./getbinaryen.mjs";
 import { sjljMode, sjljTransform, checkWaserror } from "./sjlj.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BUILD = path.join(ROOT, "build");
 const OBJ = path.join(BUILD, "obj");
 const GEN = path.join(BUILD, "gen");
+/** What wasm-ld links (wasm64: memory64, table64): build inputs. */
+const LINK = path.join(BUILD, "9tab64.wasm");
+const LINKJIT = path.join(BUILD, "9tab64-jit.wasm");
+/** The same lowered to a 32-bit memory and table (lower()): what is served and booted. */
 const OUT = path.join(BUILD, "9tab.wasm");
 const OUTJIT = path.join(BUILD, "9tab-jit.wasm");
 
@@ -438,7 +446,7 @@ function buildemu() {
 async function main() {
 	if (args.includes("clean")) {
 		// only our outputs: other tools keep theirs in build/ too
-		for (const p of [OBJ, GEN, OUT, OUT + ".cmd", OUTJIT, OUTJIT + ".cmd"]) fs.rmSync(p, { recursive: true, force: true });
+		for (const p of [OBJ, GEN, LINK, LINKJIT, OUT, OUTJIT].flatMap((f) => [f, f + ".cmd"])) fs.rmSync(p, { recursive: true, force: true });
 		return;
 	}
 	const t0 = Date.now();
@@ -483,11 +491,135 @@ async function main() {
 	const libmemdraw = await archive("libmemdraw.a", libmemdrawjobs.map((j) => j.obj));
 	const libdraw = await archive("libdraw.a", libdrawjobs.map((j) => j.obj));
 	const libs = [libmemlayer, libmemdraw, libdraw, libip, libsec, libc];
-	const l1 = await link(OUT, [...objs, path.join(BUILD, "kwemu.o"), ...libs], [], r.n > 0);
+	const wasmOpt = findWasmOpt(ROOT);
+	if (!wasmOpt) {
+		// never leave a lowered module older than its input under the served names
+		for (const [i, o] of [[LINK, OUT], [LINKJIT, OUTJIT]]) if (mtime(o) >= 0 && mtime(i) > mtime(o)) fs.rmSync(o, { force: true });
+		console.error(`build: no wasm-opt for the 32-bit lowering of the kernel: ${HOWTO}`);
+		process.exit(1);
+	}
+	const l1 = await link(LINK, [...objs, path.join(BUILD, "kwemu.o"), ...libs], [], r.n > 0);
 	// the same kernel with kwemu's JIT tier (boot({ jit: true }), host/jit.mjs)
-	const l2 = await link(OUTJIT, [...objs, path.join(BUILD, "kwemu-jit.o"), ...libs], ["--export-table"], r.n > 0);
+	const l2 = await link(LINKJIT, [...objs, path.join(BUILD, "kwemu-jit.o"), ...libs], ["--export-table"], r.n > 0);
+	const t1 = Date.now();
+	const [w1, w2] = await Promise.all([lower(wasmOpt, LINK, OUT), lower(wasmOpt, LINKJIT, OUTJIT)]);
+	const lowered = w1 || w2 ? `, lowered in ${((Date.now() - t1) / 1000).toFixed(1)} s` : "";
 	if (verbose) console.log(sjljsummary(kjobs));
-	console.log(`build: ${r.n} of ${all.length} objects compiled, ${l1 || l2 ? "linked" : "up to date"}: ${path.relative(ROOT, OUT)} ${fs.statSync(OUT).size} bytes, ${path.relative(ROOT, OUTJIT)} ${fs.statSync(OUTJIT).size} bytes, ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+	const size = (f) => `${path.relative(ROOT, f)} ${fs.statSync(f).size}`;
+	console.log(`build: ${r.n} of ${all.length} objects compiled, ${l1 || l2 ? "linked" : "up to date"}${lowered}: ${size(OUT)} bytes (wasm64 ${fs.statSync(LINK).size}), ${size(OUTJIT)} bytes (wasm64 ${fs.statSync(LINKJIT).size}), ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+}
+
+/**
+ * The wasm-opt flags for each feature the linker lists in a module's
+ * target_features section: exactly those are enabled for the lowering.
+ */
+const FEATUREFLAGS = {
+	"atomics": "--enable-threads",
+	"bulk-memory": "--enable-bulk-memory",
+	"bulk-memory-opt": "--enable-bulk-memory-opt",
+	"call-indirect-overlong": "--enable-call-indirect-overlong",
+	"exception-handling": "--enable-exception-handling",
+	"extended-const": "--enable-extended-const",
+	"memory64": "--enable-memory64",
+	"multimemory": "--enable-multimemory",
+	"multivalue": "--enable-multivalue",
+	"mutable-globals": "--enable-mutable-globals",
+	"nontrapping-fptoint": "--enable-nontrapping-float-to-int",
+	"reference-types": "--enable-reference-types",
+	"sign-ext": "--enable-sign-ext",
+	"simd128": "--enable-simd",
+	"tail-call": "--enable-tail-call",
+};
+
+/**
+ * The optimisation the lowering runs after it (measured with
+ * tools/bench.mjs: see AGENTS.md "Building and running"). WASMDEBUG
+ * lowers without optimising, so that the DWARF still matches; LOWEROPT
+ * in the environment (wasm-opt flags, "" for none) replaces it.
+ */
+const lowerOpt = () => (process.env.LOWEROPT !== undefined ? process.env.LOWEROPT.split(/\s+/).filter(Boolean) : WASMDEBUG ? [] : ["-O2"]);
+
+/**
+ * out: the module `input` with its memory and table lowered to 32 bits
+ * (Binaryen's --memory64-lowering, --table64-lowering), then optimised;
+ * -g keeps the name section, so traps still name their functions.
+ * Pointers stay i64 in the code and at the imports and exports, so the
+ * host interface is unchanged; every address is wrapped to i32, which is
+ * exact since the memory is below 4 GiB. Done again only when the input,
+ * the flags or wasm-opt changed.
+ * @param {string} wasmOpt @param {string} input @param {string} out
+ * @returns {Promise<boolean>} whether it lowered
+ */
+async function lower(wasmOpt, input, out) {
+	const features = targetFeatures(fs.readFileSync(input));
+	const flags = ["--mvp-features", ...features.map((f) => {
+		const fl = FEATUREFLAGS[/** @type {keyof typeof FEATUREFLAGS} */ (f)];
+		if (!fl) throw new Error(`build: ${path.relative(ROOT, input)} uses the feature ${f}, which the lowering does not know`);
+		return fl;
+	})];
+	const argv = [input, "-g", ...flags, "--memory64-lowering", "--table64-lowering", ...lowerOpt(), "-o", out + ".tmp"];
+	const ver = await runTool(wasmOpt, ["--version"]);
+	const key = [ver.out.trim(), ...argv.map((a) => path.relative(ROOT, a) || a)].join("\0");
+	let old = "";
+	try { old = fs.readFileSync(out + ".cmd", "utf8"); } catch {}
+	if (old === key && mtime(out) >= mtime(input)) return false;
+	if (verbose) console.log(wasmOpt, argv.join(" "));
+	const r = await runTool(wasmOpt, argv);
+	if (r.code !== 0 || !fs.existsSync(out + ".tmp")) {
+		process.stdout.write(r.out);
+		for (const f of [out, out + ".tmp", out + ".cmd"]) fs.rmSync(f, { force: true });
+		console.error(`build: lowering ${path.relative(ROOT, input)} with ${wasmOpt} failed`);
+		process.exit(1);
+	}
+	if (r.out.trim()) process.stdout.write(r.out);
+	fs.renameSync(out + ".tmp", out);
+	fs.writeFileSync(out + ".cmd", key);
+	return true;
+}
+
+/**
+ * The features named in a module's target_features section ("+" or "="
+ * prefixes; "-" ones are left out).
+ * @param {Uint8Array} b @returns {string[]}
+ */
+function targetFeatures(b) {
+	let p = 8;
+	const leb = () => { let v = 0, s = 0, c; do { c = b[p++]; v += (c & 0x7f) * 2 ** s; s += 7; } while (c & 0x80); return v; };
+	while (p < b.length) {
+		const id = b[p++];
+		const len = leb();
+		const end = p + len;
+		if (id === 0) {
+			const nlen = leb();
+			const name = Buffer.from(b.subarray(p, p + nlen)).toString("utf8");
+			p += nlen;
+			if (name === "target_features") {
+				const out = [];
+				for (let n = leb(); n > 0; n--) {
+					const prefix = String.fromCharCode(b[p++]);
+					const l = leb();
+					const f = Buffer.from(b.subarray(p, p + l)).toString("utf8");
+					p += l;
+					if (prefix !== "-") out.push(f);
+				}
+				return out;
+			}
+		}
+		p = end;
+	}
+	throw new Error("build: the linked module has no target_features section");
+}
+
+/** @param {string} cmd @param {string[]} argv @returns {Promise<{code: number, out: string}>} */
+function runTool(cmd, argv) {
+	return new Promise((resolve) => {
+		const p = spawn(cmd, argv, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+		let out = "";
+		p.stdout.on("data", (d) => (out += d));
+		p.stderr.on("data", (d) => (out += d));
+		p.on("error", (e) => resolve({ code: -1, out: `cannot run ${cmd}: ${e.message}\n` }));
+		p.on("close", (code) => resolve({ code: code ?? -1, out }));
+	});
 }
 
 /**
