@@ -691,7 +691,8 @@ mark on its own node's row (by address, else by sysname); button 1 on a
 the grid's Mandelbrot farm, run in a terminal's rio window; it feeds
 tiles to a local `mandel -w` and, over `rcpu -h <node> -c 'mandel -w'`,
 to every cpu server in `/lib/ndb/grid` except `role=term` entries,
-re-read every 1.5 s; a worker that dies or stalls is dropped and its
+re-read every 1.5 s (while it is local only, `-l` or its menu, it
+starts no worker on another node and leaves those running unused); a worker that dies or stalls is dropped and its
 tiles go back on the queue; a worker computes below normal priority
 and sends its tiles' counts packed, the replies waiting written at once;
 protocol in the source), glenda's

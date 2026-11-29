@@ -321,6 +321,22 @@ describe(`mandel on a grid${JIT ? " (JIT)" : ""}`, { skip: skip ?? false, timeou
 		assert.ok(locate(v2), "the picture is on the screen, in mandel's palette");
 	});
 
+	test("mandel -b -l starts no worker on another node; mandel -b uses them", async () => {
+		const c = cpus[0];
+		/* -d logs every worker it starts ("<node>: starting") */
+		const local = await c.run("mandel -b -l -d -R 1 >[2=1]", 300000);
+		console.log(`# mandel -b -l on cpu-1:\n${local.replace(/^/gm, "#\t")}`);
+		assert.match(local, /^mandel: \d+ cpu-1: starting$/m);
+		assert.doesNotMatch(local, /^mandel: \d+ (fs|cpu-2|term-m): /m, "a worker on another node");
+		assert.match(local, /^\tcpu-1\t300 tiles\t/m);
+		const grid = await c.run("mandel -b -d -R 1 >[2=1]", 300000);
+		console.log(`# mandel -b on cpu-1:\n${grid.replace(/^/gm, "#\t")}`);
+		for (const n of ["fs", "cpu-2"]) {
+			assert.match(grid, new RegExp(`^mandel: \\d+ ${n}: ready`, "m"));
+			assert.match(grid, new RegExp(`^\\t${n}\\t[1-9]\\d* tiles\\t`, "m"), `${n} computed tiles`);
+		}
+	});
+
 	/** where the picture's pixels are on the screen: its origin, or null */
 	function locate(v) {
 		const samples = [];

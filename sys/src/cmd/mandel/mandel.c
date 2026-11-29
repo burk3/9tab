@@ -12,7 +12,9 @@
  * workers, depth tiles each at a time: a child mandel -w on this
  * machine (none with -L) and, for each cpu server in /lib/ndb/grid
  * (re-read every 1.5 s; role=term entries are skipped), rcpu -h node
- * -c 'mandel -w'.  A worker that dies, stalls or leaves the grid is
+ * -c 'mandel -w'; while local only (-l, l, the menu) no worker is
+ * started on another node, and one already running is kept, unused,
+ * for when the whole grid is back.  A worker that dies, stalls or leaves the grid is
  * dropped and its tiles go back on the queue; with the queue empty,
  * idle workers take second copies of the tiles given out last.  Each
  * tile is framed in the colour of the node that computed it until the
@@ -778,7 +780,8 @@ gridscan(void)
 				drop(n->w, "left the grid");
 			continue;
 		}
-		if(n->w == nil && t >= n->retry)
+		/* local only: no worker is started on another node (one running stays) */
+		if(n->w == nil && t >= n->retry && (n->local || !localonly))
 			startworker(n);
 	}
 }
@@ -1431,6 +1434,8 @@ toggle(int what)
 	case 1:
 		localonly = !localonly;
 		items[1] = localonly ? "whole grid" : "local only";
+		if(!localonly)
+			gridscan();	/* the workers local only did not start */
 		startrender();
 		break;
 	case 2:
