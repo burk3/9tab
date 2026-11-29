@@ -440,11 +440,13 @@ move with the same buttons; a button change is never merged away.
 
 Switches resolve promises, so a kernel that never idles would run on
 microtasks alone; the host therefore resumes the next stack from a
-macrotask at least every 20 ms (`YIELDMS` in `host/kernel.mjs`), and the
+macrotask at least every 20 ms (`YIELDMS` in `host/kernel.mjs`; in a browser a
+background-priority `scheduler.postTask` task, so the frames that came
+in meanwhile are taken first, else `setTimeout(0)`), and the
 kernel takes interrupts and timers on every pass through the scheduler
 stack (after the stopped Proc is off `up`) and in idle. User code runs in
 slices of kwemu's budget; each slice end polls the IRQ word and the clock
-and, at least every 20 ms, calls `host_idle(0)` so that the host's event
+and, at least every 20 ms, calls `host_idle(0)` (the same kind of task) so that the host's event
 loop runs even while a program spins. `boot({ jit: true })` with
 `build/9back-jit.wasm` provides the JIT host below (`createJitHost`).
 
@@ -669,7 +671,9 @@ the grid's Mandelbrot farm, run in a terminal's rio window; it feeds
 tiles to a local `mandel -w` and, over `rcpu -h <node> -c 'mandel -w'`,
 to every cpu server in `/lib/ndb/grid` except `role=term` entries,
 re-read every 1.5 s; a worker that dies or stalls is dropped and its
-tiles go back on the queue; protocol in the source), glenda's
+tiles go back on the queue; a worker computes below normal priority
+and sends its tiles' counts packed, the replies waiting written at once;
+protocol in the source), glenda's
 profile (rio when there is a screen, `#i` and `#m`; else it stays on the
 console; the prompt is `$sysname% `, on a terminal and in an rcpu
 session alike, with a function of that name so a pasted prompt line runs)

@@ -5,35 +5,39 @@
  * /sys/src/games/mandel.c; the arithmetic is farmed out.
  *
  *	mandel [-d] [-l] [-o file] [-t tile] [-p depth] [-i iter] [-x re -y im -r radius]
- *	mandel -b [-W width -H height] [-k remotes] [-R renders] [options above]
+ *	mandel -b [-L] [-W width -H height] [-k remotes] [-R renders] [options above]
  *	mandel -w
  *
  * The viewer cuts the picture into tiles and feeds them to its
  * workers, depth tiles each at a time: a child mandel -w on this
- * machine and, for each cpu server in /lib/ndb/grid (re-read every
- * 1.5 s; role=term entries are skipped), rcpu -h node -c 'mandel -w'.
- * A worker that dies, stalls or leaves the grid is dropped and its
- * tiles go back on the queue; with the queue empty, idle workers take
- * second copies of the tiles in flight longest.  Each tile is framed
- * in the colour of the node that computed it until the frames fade
- * after the render; the status lines give the time and, for each
- * node, its tiles and its share of the computing.  Button 1 zooms in
- * (a click, or a dragged rectangle), button 2 out, button 3 is the
- * menu; keys: a again, l local only/whole grid, n by node, + and -
- * double and halve the iterations, r reset, q quit.  -o writes the
- * counts and the nodes' shares after each render, -d logs the
- * workers on standard error, -b renders without a display and prints
- * the times.
+ * machine (none with -L) and, for each cpu server in /lib/ndb/grid
+ * (re-read every 1.5 s; role=term entries are skipped), rcpu -h node
+ * -c 'mandel -w'.  A worker that dies, stalls or leaves the grid is
+ * dropped and its tiles go back on the queue; with the queue empty,
+ * idle workers take second copies of the tiles given out last.  Each
+ * tile is framed in the colour of the node that computed it until the
+ * frames fade after the render; the status lines give the time and,
+ * for each node, its tiles and its share of the computing (they take
+ * as many lines as the nodes need).  Button 1 zooms in (a click, or a
+ * dragged rectangle), button 2 out, button 3 is the menu; keys: a
+ * again, l local only/whole grid, n by node, + and - double and halve
+ * the iterations, r reset, q quit.  -o writes the counts and the
+ * nodes' shares after each render, -d logs the workers on standard
+ * error, -b renders without a display and prints the times.
  *
- * Worker protocol, one text line each way per tile (doubles as the
- * hex of their IEEE bits, so both ends compute with the same values):
+ * Worker protocol (doubles as the hex of their IEEE bits, so both
+ * ends compute with the same values):
  *	worker	M sysname\n			(once, when it starts)
  *	viewer	T gen id x0 y0 x1 y1 iter xmin ymax step\n
- *	worker	R gen id x0 y0 x1 y1 us\n, then (x1-x0)*(y1-y0) counts,
- *		two bytes each, little-endian, row by row (us: the
- *		microseconds it took)
+ *	viewer	C gen\n				(drop requests of earlier gens)
+ *	worker	R gen id x0 y0 x1 y1 us n\n, then n bytes: the tile's
+ *		(x1-x0)*(y1-y0) counts, row by row, packed (see pack);
+ *		us: the microseconds it took
  * Pixel (x, y) is the point xmin + x*step, ymax - y*step; its count is
  * the number of iterations before |z| > 2, iter when it never was.
+ * The worker writes the replies waiting at once in one write (one 9P
+ * message under rcpu) and computes below normal priority, so the
+ * node's network path never waits for it.
  */
 #include <u.h>
 #include <libc.h>
@@ -45,7 +49,9 @@
 
 enum {
 	Maxtile	= 256,		/* largest tile side a worker computes */
-	Maxdepth	= 4,
+	Maxdepth	= 16,
+	Maxpack	= 4*Maxtile*Maxtile,	/* the most a packed tile can take */
+	Batchbytes	= 8000,	/* replies coalesced into one write, at most about */
 	Npal	= 256,
 	Ncol	= 12,
 	Tickms	= 100,
@@ -55,7 +61,7 @@ enum {
 	Retryms	= 20000,	/* a node whose worker died is tried again after this */
 	Holdms	= 3000,		/* the frames stay this long after a render */
 	Fadems	= 1500,		/* and fade out over this long */
-	Nlines	= 3,		/* of status: the time, then the nodes */
+	Workpri	= 5,		/* the worker's arithmetic, below PriNormal */
 };
 
 enum { Tqueued, Tflight, Tdone };
@@ -149,8 +155,11 @@ int	ntiles, ndone, nextq, gen;
 vlong	tstart, tend;
 int	rendering;
 int	tilesize = 32;
-int	depth = 2;
+int	depth = 1;	/* tiles a worker is given at a time */
 int	localonly, bynode;
+int	nolocal;
+int	nlines = 2;	/* of status: the time, then the legend */
+int	nshown, nlegend, lastmissing;
 int	framealpha;
 int	nrender;
 
@@ -232,6 +241,7 @@ struct Req
 };
 
 Channel	*reqc, *outc;
+int	cancelgen;	/* requests of earlier renders are not computed */
 
 int
 iterate(double cr, double ci, int max)
@@ -251,17 +261,99 @@ iterate(double cr, double ci, int max)
 	return n;
 }
 
+/*
+ * a tile's counts on the wire: runs of equal counts, each the
+ * difference from the last run's count (zigzag) and the run's
+ * length, both as varints (7 bits a byte, low first, high bit
+ * set on all but the last)
+ */
+uchar*
+putv(uchar *p, ulong v)
+{
+	while(v >= 0x80){
+		*p++ = v | 0x80;
+		v >>= 7;
+	}
+	*p++ = v;
+	return p;
+}
+
+int
+getv(uchar **pp, uchar *e, ulong *v)
+{
+	uchar *p;
+	int s;
+
+	p = *pp;
+	*v = 0;
+	for(s = 0; s < 28; s += 7){
+		if(p >= e)
+			return -1;
+		*v |= (ulong)(*p & 0x7F) << s;
+		if((*p++ & 0x80) == 0){
+			*pp = p;
+			return 0;
+		}
+	}
+	return -1;
+}
+
+int
+pack(ushort *c, int n, uchar *out)
+{
+	int i, j, d, prev;
+	uchar *p;
+
+	p = out;
+	prev = 0;
+	for(i = 0; i < n; i = j){
+		for(j = i; j < n && c[j] == c[i]; j++)
+			;
+		d = c[i] - prev;
+		p = putv(p, d < 0 ? -2*d - 1 : 2*d);
+		p = putv(p, j - i);
+		prev = c[i];
+	}
+	return p - out;
+}
+
+int
+unpack(uchar *p, int len, ushort *c, int n)
+{
+	uchar *e;
+	ulong zz, run;
+	int k, v;
+
+	e = p + len;
+	v = 0;
+	for(k = 0; k < n; ){
+		if(getv(&p, e, &zz) < 0 || getv(&p, e, &run) < 0)
+			return -1;
+		v += zz & 1 ? -(int)((zz+1)/2) : (int)(zz/2);
+		if(v < 0 || v > 65535 || run < 1 || run > n - k)
+			return -1;
+		while(run-- > 0)
+			c[k++] = v;
+	}
+	return p == e ? 0 : -1;
+}
 void
 wreadproc(void *)
 {
 	Biobuf b;
 	char *s, *f[12];
 	Req *q;
+	int n;
 
 	Binit(&b, 0, OREAD);
 	while((s = Brdline(&b, '\n')) != nil){
 		s[Blinelen(&b)-1] = 0;
-		if(tokenize(s, f, nelem(f)) != 11 || strcmp(f[0], "T") != 0){
+		n = tokenize(s, f, nelem(f));
+		if(n == 2 && strcmp(f[0], "C") == 0){
+			cancelgen = atoi(f[1]);
+			continue;
+		}
+		if(n != 11 || strcmp(f[0], "T") != 0){
 			fprint(2, "mandel: bad request\n");
 			break;
 		}
@@ -285,16 +377,47 @@ wreadproc(void *)
 	threadexits(nil);
 }
 
+/*
+ * the replies waiting when the last write is done go in one write:
+ * one 9P message for many tiles when stdout is rcpu's
+ */
 void
 wwriteproc(void *)
 {
-	Req *q;
+	Req *q, *qs[64];
+	char *buf;
+	int i, n, tot, end;
 
-	while((q = recvp(outc)) != nil){
-		if(write(1, q->buf, q->n) != q->n)
+	end = 0;
+	while(!end){
+		q = recvp(outc);
+		if(q == nil)
 			break;
-		free(q->buf);
-		free(q);
+		n = 0;
+		qs[n++] = q;
+		tot = q->n;
+		while(n < nelem(qs) && tot < Batchbytes && (q = nbrecvp(outc)) != nil){
+			if(q->n < 0){
+				free(q);
+				end = 1;
+				break;
+			}
+			qs[n++] = q;
+			tot += q->n;
+		}
+		if(qs[0]->n < 0)
+			break;
+		buf = malloc(tot);
+		tot = 0;
+		for(i = 0; i < n; i++){
+			memmove(buf + tot, qs[i]->buf, qs[i]->n);
+			tot += qs[i]->n;
+			free(qs[i]->buf);
+			free(qs[i]);
+		}
+		if(write(1, buf, tot) != tot)
+			end = 1;
+		free(buf);
 	}
 	threadexitsall(nil);
 }
@@ -303,40 +426,58 @@ void
 workmain(void)
 {
 	Req *q;
-	int x, y, c, h;
-	uchar *p;
+	int x, y, c, h, n;
+	ushort *cp, *cbuf;
+	uchar *packed;
 	vlong t0;
 	char *s;
 
-	reqc = chancreate(sizeof(Req*), 4);
-	outc = chancreate(sizeof(Req*), 4);
+	cbuf = malloc(2*Maxtile*Maxtile);
+	packed = malloc(Maxpack);
+	reqc = chancreate(sizeof(Req*), 4*Maxdepth);
+	outc = chancreate(sizeof(Req*), 4*Maxdepth);
 	proccreate(wreadproc, nil, 64*1024);
 	proccreate(wwriteproc, nil, 64*1024);
+	/*
+	 * the arithmetic yields to everything else on the node: the
+	 * network path of the tiles (TLS, exportfs, rcpu, the viewer)
+	 * must not wait for its 100 ms quantum
+	 */
+	s = smprint("/proc/%d/ctl", getpid());
+	if((c = open(s, OWRITE)) >= 0){
+		fprint(c, "pri %d", Workpri);
+		close(c);
+	}
+	free(s);
 	q = mallocz(sizeof *q, 1);
 	q->buf = smprint("M %s\n", mysys);
 	q->n = strlen(q->buf);
 	sendp(outc, q);
 	while((q = recvp(reqc)) != nil){
+		if(q->gen < cancelgen){
+			free(q);
+			continue;
+		}
 		t0 = nsec();
-		h = 64;
-		q->buf = malloc(h + 2*Dx(q->r)*Dy(q->r));
-		p = (uchar*)q->buf + h;
+		n = Dx(q->r)*Dy(q->r);
+		cp = cbuf;
 		for(y = q->r.min.y; y < q->r.max.y; y++)
-			for(x = q->r.min.x; x < q->r.max.x; x++){
-				c = iterate(q->xmin + x*q->step, q->ymax - y*q->step, q->iter);
-				*p++ = c;
-				*p++ = c>>8;
-			}
-		s = smprint("R %d %d %d %d %d %d %d\n", q->gen, q->id,
-			q->r.min.x, q->r.min.y, q->r.max.x, q->r.max.y, (int)((nsec()-t0)/1000));
+			for(x = q->r.min.x; x < q->r.max.x; x++)
+				*cp++ = iterate(q->xmin + x*q->step, q->ymax - y*q->step, q->iter);
+		n = pack(cbuf, n, packed);
+		s = smprint("R %d %d %d %d %d %d %d %d\n", q->gen, q->id,
+			q->r.min.x, q->r.min.y, q->r.max.x, q->r.max.y, (int)((nsec()-t0)/1000), n);
 		h = strlen(s);
-		memmove(q->buf + 64 - h, s, h);
+		q->buf = malloc(h + n);
+		memmove(q->buf, s, h);
+		memmove(q->buf + h, packed, n);
 		free(s);
-		memmove(q->buf, q->buf + 64 - h, h + 2*Dx(q->r)*Dy(q->r));
-		q->n = h + 2*Dx(q->r)*Dy(q->r);
+		q->n = h + n;
 		sendp(outc, q);
 	}
-	sendp(outc, nil);
+	q = mallocz(sizeof *q, 1);
+	q->n = -1;
+	sendp(outc, q);
 	threadexits(nil);
 }
 
@@ -352,8 +493,10 @@ readproc(void *a)
 	char *s, *f[10];
 	Msg *m;
 	int n;
+	uchar *packed;
 
 	w = a;
+	packed = malloc(Maxpack);
 	Binit(&b, w->rfd, OREAD);
 	while((s = Brdline(&b, '\n')) != nil){
 		s[Blinelen(&b)-1] = 0;
@@ -362,19 +505,20 @@ readproc(void *a)
 		m->w = w;
 		if(n == 2 && strcmp(f[0], "M") == 0)
 			m->type = Mhello;
-		else if(n == 8 && strcmp(f[0], "R") == 0){
+		else if(n == 9 && strcmp(f[0], "R") == 0){
 			m->type = Mtile;
 			m->gen = atoi(f[1]);
 			m->id = atoi(f[2]);
 			m->r = Rect(atoi(f[3]), atoi(f[4]), atoi(f[5]), atoi(f[6]));
 			m->us = atoi(f[7]);
-			if(Dx(m->r) <= 0 || Dy(m->r) <= 0 || Dx(m->r) > Maxtile || Dy(m->r) > Maxtile){
+			n = atoi(f[8]);
+			if(Dx(m->r) <= 0 || Dy(m->r) <= 0 || Dx(m->r) > Maxtile || Dy(m->r) > Maxtile
+			|| n <= 0 || n > Maxpack){
 				free(m);
 				break;
 			}
-			n = 2*Dx(m->r)*Dy(m->r);
-			m->data = malloc(n);
-			if(Bread(&b, m->data, n) != n){
+			m->data = malloc(2*Dx(m->r)*Dy(m->r));
+			if(Bread(&b, packed, n) != n || unpack(packed, n, m->data, Dx(m->r)*Dy(m->r)) < 0){
 				free(m->data);
 				free(m);
 				break;
@@ -386,6 +530,7 @@ readproc(void *a)
 		sendp(msgc, m);
 	}
 	Bterm(&b);
+	free(packed);
 	close(w->rfd);
 	m = mallocz(sizeof *m, 1);
 	m->w = w;
@@ -503,7 +648,10 @@ nexttile(Worker *w)
 	for(; nextq < ntiles; nextq++)
 		if(tiles[nextq].state == Tqueued)
 			return &tiles[nextq];
-	/* nothing queued: a second copy of the longest-running tile */
+	/*
+	 * nothing queued: a second copy of the tile given out last,
+	 * the furthest from done in a deep queue (or the only one)
+	 */
 	best = nil;
 	for(t = tiles; t < tiles+ntiles; t++){
 		if(t->state != Tflight || t->copies != 1)
@@ -513,7 +661,7 @@ nexttile(Worker *w)
 				break;
 		if(i < w->nflight)
 			continue;
-		if(best == nil || t->sent < best->sent)
+		if(best == nil || t->sent > best->sent)
 			best = t;
 	}
 	return best;
@@ -706,7 +854,7 @@ layout(void)
 	if(display != nil){
 		r = screen->r;
 		statr = r;
-		statr.max.y = r.min.y + Nlines*big->height + 8;
+		statr.max.y = r.min.y + nlines*big->height + 8;
 		picr = r;
 		picr.min.y = statr.max.y;
 		W = Dx(picr);
@@ -772,13 +920,68 @@ redraw(void)
 	flushimage(display, 1);
 }
 
+/*
+ * the legend, one entry a node, from p, wrapped at maxx: the number
+ * of lines it takes, drawn when dodraw (not below maxy).  worst: the
+ * longest each entry of a node in the grid can be
+ */
+int
+legend(Font *f, Point p, int maxx, int maxy, int dodraw, int worst, vlong all)
+{
+	char buf[256];
+	Node *n;
+	Rectangle sw;
+	int x0, lines;
+
+	x0 = p.x;
+	lines = 1;
+	nshown = nlegend = 0;
+	for(n = nodes; n != nil; n = n->next){
+		if(worst){
+			if(!n->local && !n->ingrid)
+				continue;
+			snprint(buf, sizeof buf, "%s %d (100%%)", n->name, ntiles > 9999 ? ntiles : 9999);
+		}else{
+			if(n->ntiles == 0 && !usable(n) && !(n->w != nil && n->w->state == Wstart))
+				continue;
+			if(n->w != nil && n->w->state == Wstart)
+				snprint(buf, sizeof buf, "%s ...", n->name);
+			else if(!n->local && localonly && n->ntiles == 0)
+				snprint(buf, sizeof buf, "%s idle", n->name);
+			else
+				snprint(buf, sizeof buf, "%s %d (%d%%)", n->name, n->ntiles, (int)(100*n->comp/all));
+		}
+		if(p.x + f->height + stringwidth(f, buf) > maxx && p.x > x0){
+			p.x = x0;
+			p.y += f->height;
+			lines++;
+		}
+		nlegend++;
+		if(dodraw && p.y + f->height <= maxy){
+			nshown++;
+			sw = Rect(p.x, p.y + 2, p.x + f->height - 4, p.y + f->height - 2);
+			draw(screen, sw, colimg[n->col], nil, ZP);
+			string(screen, Pt(sw.max.x + 4, p.y), n->w == nil || n->w->state != Wready ? dim : fg, ZP, f, buf);
+		}
+		p.x += f->height + stringwidth(f, buf) + 16;
+	}
+	return lines;
+}
+
+/* the status lines needed now: the time, then the legend at its longest */
+int
+statuslines(void)
+{
+	return 1 + legend(big, Pt(screen->r.min.x + 6, 0), screen->r.max.x - 6, 0, 0, 1, 1);
+}
+
 void
 drawstatus(void)
 {
 	char buf[256];
 	Point p;
 	Node *n;
-	Rectangle sw;
+	Font *f;
 	int nn;
 	vlong t, all;
 
@@ -801,32 +1004,25 @@ drawstatus(void)
 	else
 		snprint(buf, sizeof buf, "%.1f s   done by %d node%s   %s", t/1000.0, nn, nn == 1 ? "" : "s",
 			localonly ? "local only" : "whole grid");
+	/* too wide (a phone): the short form; the menu says the mode */
+	if(stringwidth(big, buf) > Dx(statr) - 12){
+		if(rendering)
+			snprint(buf, sizeof buf, "%.1f s  %d/%d", t/1000.0, ndone, ntiles);
+		else
+			snprint(buf, sizeof buf, "%.1f s  %d node%s", t/1000.0, nn, nn == 1 ? "" : "s");
+	}
 	p = addpt(statr.min, Pt(6, 4));
 	string(screen, p, fg, ZP, big, buf);
 	p.y += big->height;
-	for(n = nodes; n != nil; n = n->next){
-		if(n->ntiles == 0 && !usable(n) && !(n->w != nil && n->w->state == Wstart))
-			continue;
-		if(n->w != nil && n->w->state == Wstart)
-			snprint(buf, sizeof buf, "%s ...", n->name);
-		else if(!n->local && localonly && n->ntiles == 0)
-			snprint(buf, sizeof buf, "%s idle", n->name);
-		else
-			snprint(buf, sizeof buf, "%s %d (%d%%)", n->name, n->ntiles, (int)(100*n->comp/all));
-		if(p.x + big->height + stringwidth(big, buf) > statr.max.x - 6 && p.x > statr.min.x + 6){
-			p.x = statr.min.x + 6;
-			p.y += big->height;
-		}
-		if(p.y + big->height > statr.max.y)
-			break;
-		sw = Rect(p.x, p.y + 2, p.x + big->height - 4, p.y + big->height - 2);
-		draw(screen, sw, colimg[n->col], nil, ZP);
-		p.x = sw.max.x + 4;
-		p = string(screen, p, n->w == nil || n->w->state != Wready ? dim : fg, ZP, big, buf);
-		p.x += 16;
-	}
+	/* a node that came in after the layout: the small font, if that fits */
+	f = big;
+	if(p.y + legend(big, p, statr.max.x - 6, 0, 0, 0, all)*big->height > statr.max.y)
+		f = font;
+	legend(f, p, statr.max.x - 6, statr.max.y, 1, 0, all);
+	if(nshown < nlegend && nlegend != lastmissing)
+		dlog("legend: %d of %d nodes shown", nshown, nlegend);
+	lastmissing = nshown < nlegend ? nlegend : 0;
 }
-
 /*
  * renders
  */
@@ -855,8 +1051,20 @@ startrender(void)
 	Tile *t;
 	Node *n;
 
+	/* room for the legend of every node there is, at any width */
+	if(display != nil && statuslines() != nlines){
+		nlines = statuslines();
+		dlog("status: %d lines", nlines);
+		layout();
+	}
 	setview();
 	gen++;
+	/* what the workers still have of the last render is not wanted */
+	for(n = nodes; n != nil; n = n->next)
+		if(n->w != nil && n->w->state == Wready){
+			fprint(n->w->fd, "C %d\n", gen);
+			n->w->nflight = 0;
+		}
 	free(tiles);
 	ntiles = ((W + tilesize-1)/tilesize) * ((H + tilesize-1)/tilesize);
 	tiles = mallocz(ntiles * sizeof *tiles, 1);
@@ -1068,7 +1276,7 @@ tick(void)
 			else
 				nr++;
 		}
-		if(nl > 0 && nr >= (nremote < 0 ? ng : nremote) || t > bwait){
+		if((nl > 0 || nolocal) && nr >= (nremote < 0 ? ng : nremote) || t > bwait){
 			k = 0;
 			for(n = nodes; n != nil; n = n->next)
 				if(n->w != nil && n->w->state == Wready)
@@ -1304,6 +1512,7 @@ threadmain(int argc, char **argv)
 	case 'k': nremote = atoi(EARGF(usage())); break;
 	case 'R': nrenders = atoi(EARGF(usage())); break;
 	case 'l': localonly = 1; break;
+	case 'L': nolocal = 1; break;
 	case 'd': debug = 1; break;
 	default: usage();
 	}ARGEND
@@ -1349,7 +1558,8 @@ threadmain(int argc, char **argv)
 	a[3].c = msgc;
 	a[4].c = tickc;
 	layout();
-	lookup(mysys, 1)->ingrid = 1;
+	if(!nolocal)
+		lookup(mysys, 1)->ingrid = 1;
 	gridscan();
 	proccreate(tickproc, nil, 8*1024);
 	if(!bench)

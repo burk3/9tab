@@ -94,6 +94,21 @@ const MAXEVENTS = 4096;
 /** Longest run of stack switches without returning to the host event loop, ms. */
 const YIELDMS = 20;
 
+/**
+ * Run fn as a task of its own once the tasks already queued have run.
+ * In a browser that is a background-priority task (scheduler.postTask),
+ * which the event loop runs only once nothing else waits, so the frames
+ * that came in during a busy kernel's run are taken first (in Chromium,
+ * a terminal computing while it farms out work over rcpu saw its round
+ * trips halve against setTimeout(0)). Under Node, and where there is no
+ * scheduler, setTimeout(0).
+ * @type {(fn: () => void) => void}
+ */
+const BACKGROUND = !!globalThis.scheduler?.postTask && typeof setImmediate !== "function";
+const task = BACKGROUND
+	? (fn) => { globalThis.scheduler.postTask(fn, { priority: "background" }); }
+	: (fn) => { setTimeout(fn, 0); };
+
 /** @returns {Promise<never>} */
 function never() {
 	return new Promise(() => {});
@@ -390,7 +405,8 @@ export async function boot(opts) {
 				stats.idles++;
 				return new Promise((resolve) => {
 					idleWake = resolve;
-					if (ms >= 0) idleTimer = setTimeout(wakeIdle, ms);
+					if (ms === 0 && BACKGROUND) task(wakeIdle);
+					else if (ms >= 0) idleTimer = setTimeout(wakeIdle, ms);
 				});
 			}),
 			host_switch: new WebAssembly.Suspending((from, to) => {
@@ -415,10 +431,10 @@ export async function boot(opts) {
 				if (now - lastYield >= YIELDMS) {
 					lastYield = now;
 					stats.yields++;
-					setTimeout(() => {
+					task(() => {
 						lastYield = performance.now();
 						if (!result) run();
-					}, 0);
+					});
 				} else
 					queueMicrotask(run);
 				return parked;

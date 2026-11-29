@@ -41,6 +41,20 @@ function iterate(cr, ci, max) {
 	return n;
 }
 
+/** a tile's counts from mandel's packed form: runs of (zigzag delta, length) varints */
+function unpack(b, n) {
+	const out = [];
+	let i = 0, v = 0;
+	const get = () => { let x = 0, s = 0; for (;;) { const c = b[i++]; x += (c & 0x7f) * 2 ** s; s += 7; if (!(c & 0x80)) return x; } };
+	while (out.length < n) {
+		const zz = get(), run = get();
+		v += zz & 1 ? -(zz + 1) / 2 : zz / 2;
+		for (let k = 0; k < run; k++) out.push(v);
+	}
+	assert.equal(i, b.length);
+	return out;
+}
+
 /** a double as mandel's protocol writes it: the hex of its bits */
 const hex = (d) => { const b = new DataView(new ArrayBuffer(8)); b.setFloat64(0, d); return b.getBigUint64(0).toString(16); };
 const unhex = (s) => { const b = new DataView(new ArrayBuffer(8)); b.setBigUint64(0, BigInt("0x" + s)); return b.getFloat64(0); };
@@ -133,18 +147,36 @@ describe(`mandel -w on a node's console${JIT ? " (JIT)" : ""}`, { skip: skip ?? 
 		assert.equal(td.decode(b.subarray(0, o)), `M ${await n.run("cat /dev/sysname")}\n`);
 		for (const [i, r] of tiles.entries()) {
 			const e = b.indexOf(10, o);
-			assert.match(td.decode(b.subarray(o, e)), new RegExp(`^R 7 ${i} ${r.x0} ${r.y0} ${r.x1} ${r.y1} \\d+$`));
+			const m = new RegExp(`^R 7 ${i} ${r.x0} ${r.y0} ${r.x1} ${r.y1} \\d+ (\\d+)$`).exec(td.decode(b.subarray(o, e)));
+			assert.ok(m, td.decode(b.subarray(o, e)));
 			o = e + 1;
 			const k = (r.x1 - r.x0) * (r.y1 - r.y0);
-			const got = Array.from(new Uint16Array(b.slice(o, o + 2 * k).buffer));
-			o += 2 * k;
-			assert.deepEqual(got, reference(v, r));
+			assert.deepEqual(unpack(b.subarray(o, o + +m[1]), k), reference(v, r));
+			/* packed: under half the two bytes a count */
+			if (k > 100) assert.ok(+m[1] < k, `${m[1]} bytes for ${k} counts`);
+			o += +m[1];
 		}
 		assert.equal(o, b.length);
 		/* inside the set (the main cardioid) is the limit, outside a few iterations */
 		assert.deepEqual(reference(v, { x0: 37, y0: 24, x1: 38, y1: 25 }), [250]);
+		/* C drops the requests of earlier renders still waiting; later ones are answered */
+		const many = Array.from({ length: 30 }, (_, i) => `T 1 ${i} 0 0 64 64 250 ${hex(v.xmin)} ${hex(v.ymax)} ${hex(v.step)}\n`).join("");
+		n.tree.writeFile(`${HOME}/mreq2`, many + "C 2\n" + `T 2 0 0 0 2 2 250 ${hex(v.xmin)} ${hex(v.ymax)} ${hex(v.step)}\n`, { uid: "glenda", gid: "glenda" });
+		assert.equal(await n.run("mandel -w <$home/mreq2 >$home/mrep2; echo $status"), "\n");
+		const per = {};
+		const b2 = n.tree.readFile(`${HOME}/mrep2`);
+		for (let p = b2.indexOf(10) + 1; p < b2.length;) {
+			const e = b2.indexOf(10, p);
+			const f = td.decode(b2.subarray(p, e)).split(" ");
+			assert.equal(f[0], "R");
+			per[f[1]] = (per[f[1]] ?? 0) + 1;
+			p = e + 1 + +f[8];
+		}
+		assert.equal(per[2], 1);
+		assert.ok((per[1] ?? 0) < 30, `${per[1]} of the 30 cancelled tiles computed`);
 		/* a bad request: an error, no reply */
 		const bad = await n.run("echo T 1 1 0 0 999 1 10 0 0 0 | mandel -w; echo $status");
+		assert.equal(bad.split("\n").sort().join("\n"), "\n\nM " + (await n.run("cat /dev/sysname")) + "\nmandel: bad request");
 	});
 });
 
@@ -318,6 +350,31 @@ describe(`mandel on a grid${JIT ? " (JIT)" : ""}`, { skip: skip ?? false, timeou
 		assert.equal(wrong(v), 0);
 		assert.ok(v.nodes["cpu-1"]?.tiles > 0 && v.nodes["fs"]?.tiles > 0);
 		assert.match(await mlog(), /^mandel: \d+ cpu-2: dropped: /m);
+		k.text("q");
+	});
+
+	test("a window as narrow as a phone's: the legend takes the lines it needs", async () => {
+		await sleep(2000);
+		k.text("echo resize -r 0 0 375 600 >/dev/wctl\n");
+		await sleep(3000);
+		k.text("mandel -d -o $home/m3 -i 300 >[2]$home/m3.log\n");
+		await dump("m3", 1);
+		const log3 = async () => first.tree.walk(`${HOME}/m3.log`) ? dec.decode(await first.tree.readFile(`${HOME}/m3.log`)) : "";
+		const end = performance.now() + 240000;
+		for (let l = ""; !["fs", "cpu-1"].every((n) => new RegExp(`^mandel: \\d+ ${n}: ready`, "m").test(l)) && performance.now() < end; l = await log3()) await sleep(1000);
+		const mark = (await log3()).length;
+		k.text("a");
+		const v = await dump("m3", 2);
+		await sleep(1500);
+		screen.save(path.join(ROOT, "build", "mandel-narrow.png"));
+		const log = await log3();
+		console.log(`# ${v.W}x${v.H} picture; ${JSON.stringify(v.nodes)}; ${(log.match(/status: \d+ lines/g) ?? []).join(", ")}`);
+		assert.ok(v.W <= 375);
+		for (const n of ["term-m", "fs", "cpu-1"]) assert.ok(v.nodes[n]?.tiles > 0, `${n}: ${JSON.stringify(v.nodes)}`);
+		/* three nodes do not fit one line of a 375-pixel window: the status grew, and every node is shown */
+		assert.match(log, /^mandel: \d+ status: [3-9] lines$/m);
+		assert.doesNotMatch(log.slice(mark), /legend: \d+ of \d+ nodes shown/);
+		assert.equal(wrong(v), 0);
 		k.text("q");
 	});
 });
