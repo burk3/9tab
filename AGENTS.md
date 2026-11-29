@@ -739,11 +739,15 @@ The public hub is `https://grid.9tab.us/` (Worker `9tab-hub`,
   `/join.html` redirected to `/join` (`html_handling:
   auto-trailing-slash`). Cloudflare ignores Range on assets; nothing in
   `host/` or `web/` sends one. A path no asset has goes to the Worker,
-  which answers 404. Cloudflare compresses by content type, and
-  `build/rootfiles/` contents have no extension and so no content type:
-  they go uncompressed (216 MiB in all, 84 MiB as brotli; `acme` 491 KiB
-  instead of 203, `/sys/man/1` 681 KiB instead of 281) unless the zone
-  has a compression rule for the path `/build/rootfiles/`.
+  which answers 404. Cloudflare compresses a response (brotli or gzip,
+  as `Accept-Encoding` allows) only when its content type is on its
+  list, and `build/rootfiles/` contents have no extension, so wrangler
+  gives them no type: `_headers` gives `build/rootfiles/*` `Content-Type:
+  text/plain` (`CONTENT_TYPE` in `tools/mkcf.mjs`; no charset), the
+  inert type on that list (`application/octet-stream` is not on it),
+  so they go compressed (216 MiB in all, 84 MiB as brotli). The page reads them only as bytes, checked by
+  decoded length and hash; the Node hub sends them as
+  `application/octet-stream`, compressed by itself.
 - **The Worker** (`cf/hub/worker.mjs`) runs only for `/ether/*` and
   `/api/*` (`run_worker_first`). It checks the grid id, answers a plain
   GET of `/ether/<grid>` with 426, refuses an upgrade whose `Origin` is

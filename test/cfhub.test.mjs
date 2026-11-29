@@ -4,6 +4,7 @@
 // closes, the auto-response clock and the alarm, and an eviction in the
 // middle (a fresh instance over the same sockets) that must rebuild the
 // switch: the peers list, MAC ownership and forwarding survive it.
+// The hub's _headers (tools/mkcf.mjs) and its Worker routes.
 // No wrangler, no network.
 
 import test from 'node:test';
@@ -11,6 +12,10 @@ import assert from 'node:assert/strict';
 import { GridHub, TIMEOUTMS, ALARMMS, LIMITS } from '../cf/hub/grid.mjs';
 import worker, { originOk } from '../cf/hub/worker.mjs';
 import { PING, PONG, CLOSE } from '../server/switch.mjs';
+import { headersFile, CONTENT_TYPE } from '../tools/mkcf.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 /** A hibernatable server-side WebSocket as the object sees it; the client's view is `got`. */
 class FakeWs {
@@ -218,4 +223,85 @@ test('the Worker: grid ids, the Origin check, plain GETs', async () => {
 	assert.deepEqual(calls, [['id:g1', '/api/grid/g1'], ['id:g1', '/ether/g1'], ['id:g1', '/ether/g1']]);
 	assert.equal(originOk(ws('https://grid.example/ether/g1', 'https://evil.example'), new URL('https://grid.example/ether/g1')), false);
 	assert.equal(originOk(ws('http://localhost:8890/ether/g1', 'http://localhost:8890'), new URL('http://localhost:8890/ether/g1')), true);
+});
+
+/**
+ * Parse a _headers file as the asset server does: rules in order, each
+ * a path pattern (`*` a splat) and its `Name: value` lines, `! Name` unsets.
+ * @param {string} text
+ */
+function parseHeaders(text) {
+	/** @type {{ path: string, set: [string, string][], unset: string[] }[]} */
+	const rules = [];
+	for (const line of text.split('\n')) {
+		if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
+		if (!/^\s/.test(line)) { rules.push({ path: line.trim(), set: [], unset: [] }); continue; }
+		const r = rules.at(-1);
+		assert.ok(r, `header line before any rule: ${line}`);
+		const t = line.trim();
+		if (t.startsWith('!')) { r.unset.push(t.slice(1).trim()); continue; }
+		const i = t.indexOf(':');
+		assert.ok(i > 0, `not a header line: ${line}`);
+		r.set.push([t.slice(0, i).trim(), t.slice(i + 1).trim()]);
+	}
+	return rules;
+}
+
+/**
+ * The headers a response for `p` gets from the rules over the asset's own
+ * (`base`), as the asset server (workers-shared asset-worker,
+ * attachCustomHeaders) applies them: the first matching rule to set a name
+ * replaces the asset's value, a later one appends to it.
+ * @param {ReturnType<typeof parseHeaders>} rules @param {string} p @param {Record<string, string>} base
+ */
+function applyHeaders(rules, p, base) {
+	const h = new Headers(base), seen = new Set();
+	for (const r of rules) {
+		const re = new RegExp('^' + r.path.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
+		if (!re.test(p)) continue;
+		for (const n of r.unset) h.delete(n);
+		for (const [n, v] of r.set) {
+			if (seen.has(n.toLowerCase())) h.append(n, v);
+			else { h.set(n, v); seen.add(n.toLowerCase()); }
+		}
+	}
+	return h;
+}
+
+test('mkcf _headers: root contents get a type Cloudflare compresses, once, with their caching and isolation headers', () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), '9tab-mkcf-'));
+	try {
+		const wasm = path.join(dir, '9tab.wasm');
+		fs.writeFileSync(wasm, Buffer.alloc(1234));
+		const text = headersFile(new Map([['build/9tab.wasm', wasm]]));
+		const rules = parseHeaders(text);
+		assert.ok(rules.length <= 100, 'at most 100 rules');
+		for (const l of text.split('\n')) assert.ok(l.length <= 2000, 'at most 2,000 characters a line');
+		/* an extensionless asset comes with no Content-Type and the assets' default caching */
+		const base = { ETag: '"x"', 'Cache-Control': 'public, max-age=0, must-revalidate' };
+		const h = applyHeaders(rules, '/build/rootfiles/ab/ab0123456789abcdef012345', base);
+		assert.equal(CONTENT_TYPE, 'text/plain');
+		assert.equal(h.get('content-type'), 'text/plain', 'one type, not joined with another rule\'s');
+		assert.equal(h.get('cache-control'), 'public, max-age=31536000, immutable');
+		assert.equal(h.get('cross-origin-embedder-policy'), 'require-corp');
+		assert.equal(h.get('cross-origin-opener-policy'), 'same-origin');
+		assert.equal(h.get('cross-origin-resource-policy'), 'same-origin');
+		assert.equal(h.get('x-content-type-options'), 'nosniff');
+		/* nothing else has its type or caching changed */
+		for (const p of ['/index.html', '/host/node.mjs', '/build/root.files.txt', '/build/9tab.wasm', '/build/rootfiles.txt']) {
+			const o = applyHeaders(rules, p, { 'Content-Type': 'application/wasm', 'Cache-Control': 'public, max-age=0, must-revalidate' });
+			assert.equal(o.get('content-type'), 'application/wasm', p);
+			assert.equal(o.get('cache-control'), 'public, max-age=0, must-revalidate', p);
+		}
+		assert.equal(applyHeaders(rules, '/build/9tab.wasm', {}).get('x-decoded-length'), '1234');
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('cf/hub/wrangler.jsonc: only /ether/* and /api/* run the Worker', () => {
+	const src = fs.readFileSync(new URL('../cf/hub/wrangler.jsonc', import.meta.url), 'utf8');
+	const conf = JSON.parse(src.replace(/^\s*\/\/.*$/gm, ''));
+	assert.deepEqual(conf.assets.run_worker_first, ['/ether/*', '/api/*']);
+	assert.equal(conf.assets.directory, '../../build/cf/hub');
 });

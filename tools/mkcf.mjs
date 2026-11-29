@@ -12,7 +12,8 @@
  * plus `_headers` (generated): the Node hub's cross-origin isolation and
  * nosniff headers on everything, `Cache-Control: public,
  * max-age=31536000, immutable` on build/rootfiles/ (a name is its
- * content's hash), and `X-Decoded-Length` (the file's size) on the
+ * content's hash) with `Content-Type: text/plain` (CONTENT_TYPE: a type
+ * Cloudflare compresses, for files that otherwise have none), and `X-Decoded-Length` (the file's size) on the
  * kernels and the root image, which Cloudflare sends compressed without a
  * length, so the page can show download progress.
  *
@@ -42,6 +43,18 @@ export const MAXFILES = 100000, MAXFILE = 25 << 20;
 export const BUILDFILES = ['9tab.wasm', '9tab-jit.wasm', 'root.tar.gz', 'root.files.txt'];
 /** Files whose downloads show progress: X-Decoded-Length in _headers. */
 const DECODED = ['9tab.wasm', '9tab-jit.wasm', 'root.tar.gz', 'root.tar'];
+/**
+ * The type _headers gives build/rootfiles/ contents. They are opaque bytes
+ * (executables, text, fonts, images) named by their hash; wrangler finds no
+ * type for a name without an extension, the asset is served without one,
+ * and Cloudflare compresses a response only when its type is on its list
+ * (application/octet-stream is not). text/plain is on it, is inert in a
+ * browser (never run or rendered as active content; nosniff on every
+ * asset), and the page only reads the bytes (host/rootfetch.mjs siteFiles
+ * checks their decoded length and hash), so the type changes nothing but
+ * the encoding. No charset: the bytes are not claimed to be any text.
+ */
+export const CONTENT_TYPE = 'text/plain';
 
 /**
  * Every file under dir, as [relative path with '/', absolute path]; no dotfiles.
@@ -94,9 +107,11 @@ export function headersFile(files) {
 		'  Cross-Origin-Resource-Policy: same-origin',
 		'  X-Content-Type-Options: nosniff',
 		'',
-		'# a content-addressed file never changes',
+		'# a content-addressed file never changes; it has no extension, so no type of its own,',
+		'# and Cloudflare compresses only the types on its list',
 		'/build/rootfiles/*',
 		'  Cache-Control: public, max-age=31536000, immutable',
+		`  Content-Type: ${CONTENT_TYPE}`,
 	];
 	for (const n of DECODED) {
 		const f = files.get(`build/${n}`);
