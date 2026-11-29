@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>9tab</title>
+<meta name="description" content="The 9front kernel compiled to WebAssembly. Each browser tab is a Plan 9 machine; tabs make a grid.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="top"><a href="https://grid.9tab.us/">grid.9tab.us</a></div>
+<div id="head"><h1><a href="/">9tab</a></h1><span>9front in a browser tab. Nobody asked.</span></div>
+<div id="nav">
+<ul>
+<li class="here">about</li>
+<li><a href="faq.html">faq</a></li>
+<li><a href="https://grid.9tab.us/">start a grid</a></li>
+<!-- source: link to the repository goes here once it is public -->
+</ul>
+</div>
+<div id="main">
+<h2>What it is</h2>
+<p>9tab is the 9front kernel, the real one, compiled to a single WebAssembly
+module. Unmodified 9front arm64 binaries run on an emulator linked into it.
+Each browser tab is one Plan 9 machine, and tabs network into a grid: a file
+and auth server, cpu servers, terminals running rio.</p>
+<p>It was written largely by an AI, with a human steering and checking.</p>
+
+<h2>What you can do</h2>
+<ul>
+<li>Open a tab and get a 9front file, auth, DHCP and cpu server. Its files stay in
+your browser between visits.</li>
+<li>Open the join link in more tabs and they boot as cpu servers or terminals,
+get addresses from the first tab's DHCP server and mount its root.</li>
+<li>Scan the grid's QR code with another device to join from there. A small hub
+relays ethernet frames and does nothing else interesting. Without a hub, tabs
+of one browser still make a grid, no server at all.</li>
+<li>rcpu between tabs, run acme, share one root over 9P, and watch factotum
+and dp9ik authenticate a browser tab to another browser tab, which is
+exactly as serious as it sounds.</li>
+<li>Join from a phone. A three-button mouse is assumed. If you can't
+middle-click you are going to have a bad time.</li>
+</ul>
+<p>The join key lives in the URL fragment, so the hub never sees it. It leaves
+your browser only as dp9ik, inside 9front's own protocols.</p>
+
+<p class="go"><a href="https://grid.9tab.us/">start a grid</a></p>
+<p>Needs a current Chrome, Edge or Firefox (memory64 and JSPI).</p>
+</div>
+<div id="foot">9front is the work of its authors and is MIT-licensed. 9tab is not
+affiliated with or endorsed by 9front. The CPU
+emulator comes from the unkernel project (GPL-2.0-or-later), so the built
+module is GPL-2.0-or-later too.</div>
+</body>
+</html>

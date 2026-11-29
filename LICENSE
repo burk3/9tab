@@ -1,0 +1,38 @@
+9tab is made of two kinds of code under two licences. Each source file
+says which in its SPDX-License-Identifier line; this file says why.
+
+MIT (full text: LICENSES/MIT.txt)
+
+  - Code derived from 9front: the forked kernel, libraries and headers
+    under sys/, and the programs built from them. 9front's notice, with
+    its copyright lines, is LICENSES/MIT.txt, taken from 9front's
+    /lib/legal/mit. 9tab's changes to these files are under the same
+    licence.
+  - 9tab's own code: host/, web/, server/, tools/, test/, wasm/,
+    sys/src/9/wasm/, root/, site/.
+    Copyright (c) 2026 the 9tab authors, under the terms of
+    LICENSES/MIT.txt.
+
+GPL-2.0-or-later (full text: LICENSES/GPL-2.0-or-later.txt)
+
+  - emu/: kwemu, the aarch64 CPU emulator and its JIT, taken from the
+    unkernel project. Copyright the unkernel authors (see the file
+    headers), with 9tab's changes listed in emu/CHANGES.md, under the
+    GNU General Public License, version 2 or (at your option) any later
+    version. One file there, emu/test/a64-test.mjs, is MIT, as its
+    header says.
+
+The built kernel modules
+
+  build/9tab.wasm and build/9tab-jit.wasm link kwemu into the 9front
+  kernel, so each module as a whole is distributed under
+  GPL-2.0-or-later. The MIT parts remain available under MIT on their
+  own.
+
+What 9tab runs but does not contain
+
+  The 9front arm64 userland that the root image is built from (vendor/,
+  not in this repository) is an official 9front release and keeps
+  9front's licences; the image carries them in /lib/legal.
+
+9tab is not affiliated with or endorsed by 9front.

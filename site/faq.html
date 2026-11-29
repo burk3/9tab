@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>9tab faq</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="top"><a href="https://grid.9tab.us/">grid.9tab.us</a></div>
+<div id="head"><h1><a href="/">9tab</a></h1><span>Questions nobody asked, answered anyway.</span></div>
+<div id="nav">
+<ul>
+<li><a href="/">about</a></li>
+<li class="here">faq</li>
+<li><a href="https://grid.9tab.us/">start a grid</a></li>
+<!-- source: link to the repository goes here once it is public -->
+</ul>
+</div>
+<div id="main">
+<h2>faq</h2>
+
+<h3>Is this an emulator?</h3>
+<p>Half of one. The kernel is 9front's own C, compiled to wasm and running as
+itself. User space is emulated: an aarch64 CPU runs the stock arm64 binaries,
+with a JIT that turns hot code into wasm.</p>
+
+<h3>Why?</h3>
+<p>The browser tab is the most widely deployed computer there is, and it had no
+Plan 9 on it. That was clearly an oversight.</p>
+
+<h3>An AI wrote it?</h3>
+<p>Largely, yes, with a human steering and checking.</p>
+
+<h3>Is it 9front?</h3>
+<p>It runs 9front's kernel, patched to build with clang and live in a tab, and
+9front's arm64 programs as released, plus a patched kbdfs and a few programs
+of our own. It is not 9front, and 9front had nothing
+to do with it. Please do not take your bug reports to them.</p>
+
+<h3>Where do my files go?</h3>
+<p>The first tab of a grid holds the root and keeps it in this browser's
+storage, so closing the tab and starting it again brings everything back. It
+can export your own files as a tarball. Every other node mounts that root over
+9P; only <code>/tmp</code> is its own.</p>
+
+<h3>What does the hub see?</h3>
+<p>Ethernet frames going by, and who is connected. The root and rcpu travel
+inside TLS keyed by dp9ik. The join key stays in the URL fragment and never
+reaches it.</p>
+
+<h3>Does it work on my phone?</h3>
+<p>A phone can join, as a terminal with rio. A tap is button 1 and a long press
+is button 3. Button 2 is a matter between you and your phone.</p>
+
+<h3>Where is the source?</h3>
+<p>Soon.</p>
+</div>
+<div id="foot"><a href="/">9tab</a></div>
+</body>
+</html>

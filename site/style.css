@@ -1,0 +1,26 @@
+/* SPDX-License-Identifier: MIT */
+html { color-scheme: light; }
+body { margin: 0; background: #fff; color: #000; font-family: sans-serif; line-height: 1.4; }
+a { color: #1d4ba5; }
+a:visited { color: #5a3a8a; }
+#top { background: #e8e8e8; border-bottom: 1px solid #999; padding: 0.15em 1em; font-size: 0.8em; text-align: right; }
+#head { background: #d8e4f0; border-bottom: 1px solid #999; padding: 0.6em 1em; }
+#head h1 { margin: 0; font-size: 2em; font-weight: bold; }
+#head h1 a { color: #000; text-decoration: none; }
+#head span { font-size: 0.9em; font-style: italic; }
+#nav { float: left; width: 10em; padding: 1em 0.8em; }
+#nav ul { list-style: none; margin: 0; padding: 0; }
+#nav li { margin: 0 0 0.3em; }
+#nav .here { font-weight: bold; }
+#main { margin-left: 12em; padding: 0.5em 1.5em 2em; border-left: 1px solid #ccc; max-width: 42em; }
+#main h2 { font-size: 1.3em; border-bottom: 1px solid #ccc; }
+#main h3 { font-size: 1em; margin-bottom: 0.2em; }
+#main h3 + p { margin-top: 0; }
+.go { font-size: 1.2em; font-weight: bold; }
+#foot { clear: both; border-top: 1px solid #999; background: #e8e8e8; padding: 0.4em 1em; font-size: 0.75em; }
+@media (max-width: 40em) {
+	#nav { float: none; width: auto; padding: 0.5em 16px; border-bottom: 1px solid #ccc; }
+	#nav li { display: inline; margin-right: 1em; }
+	#main { margin-left: 0; border-left: 0; padding: 0.2em 16px 1.5em; }
+	#head, #top, #foot { padding-left: 16px; padding-right: 16px; }
+}
