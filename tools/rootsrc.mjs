@@ -15,6 +15,14 @@
  * with its parent's owner and group.  New members get the seed's newest
  * mtime, so the result does not depend on checkout times.
  *
+ * The sources of 9back's own programs (SOURCES: files and directories of
+ * this repository's sys/, at the same paths in the root) are added after
+ * the overlay, with the attributes of new overlay members (each file 0664),
+ * so that `cd /sys/src/cmd/mandel; mk install` rebuilds a program in the
+ * grid with the recipe tools/mkarm64.mjs uses in the 9front VM.  They are
+ * not overlay members: the base image takes them only if tools/root.proto
+ * chooses them, so they are fetched on first use.
+ *
  * @module rootsrc
  */
 
@@ -26,6 +34,20 @@ import { decodeName } from './hostpath.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const OVERLAY = path.join(ROOT, 'root');
+
+/**
+ * The sources the root carries, as repository paths (stored names,
+ * tools/hostpath.mjs): a directory stands for every file under it.
+ * The programs whose binaries the overlay holds (sys/src/9/boot/BINARIES)
+ * and what their mkfiles include that the seed lacks.
+ */
+export const SOURCES = [
+	'sys/src/mkfile.proto',
+	'sys/src/cmd/mkone',
+	'sys/src/cmd/_aux/kbdfs',
+	'sys/src/cmd/grid',
+	'sys/src/cmd/mandel',
+];
 
 /**
  * @typedef {object} SrcEntry
@@ -59,6 +81,8 @@ export class RootSource {
 		this.newest = 0;
 		/** @type {string[]} overlay members, in the order applied */
 		this.overlaid = [];
+		/** @type {string[]} source files added (SOURCES), in the order applied */
+		this.sources = [];
 	}
 
 	/** @param {string} name */
@@ -123,15 +147,51 @@ export class RootSource {
 		};
 		walk(dir, '');
 	}
+
+	/**
+	 * Add repository files at their Plan 9 paths (see SOURCES): a new file
+	 * takes its parent's owner and group, mode 0664, the seed's newest mtime;
+	 * one that is there already is replaced, keeping its attributes.
+	 * @param {string[]} [list]  repository paths, relative to the tree
+	 * @param {string} [top]  the tree they are in
+	 */
+	addSources(list = SOURCES, top = ROOT) {
+		/** @param {string} rel */
+		const add = (rel) => {
+			const h = path.join(top, rel);
+			const st = fs.statSync(h);
+			if (st.isDirectory()) {
+				for (const d of fs.readdirSync(h).sort()) add(`${rel}/${d}`);
+				return;
+			}
+			const n = rel.split('/').map(decodeName).join('/');
+			const parts = n.split('/');
+			/* new directories: 0775, their parent's owner and group */
+			for (let k = 1; k < parts.length; k++) {
+				const d = parts.slice(0, k).join('/');
+				if (this.map.has(d)) continue;
+				const up = /** @type {SrcEntry} */ (this.map.get(parts.slice(0, k - 1).join('/')));
+				this.put({ name: d, type: 'dir', mode: 0o775, uid: up.uid, gid: up.gid, mtime: this.newest });
+			}
+			const parent = /** @type {SrcEntry} */ (this.map.get(parts.slice(0, -1).join('/')));
+			const data = new Uint8Array(fs.readFileSync(h));
+			const old = this.map.get(n);
+			if (old && old.type === 'file') this.put({ ...old, data });
+			else this.put({ name: n, type: 'file', mode: 0o664, uid: parent.uid, gid: parent.gid, mtime: this.newest, data });
+			this.sources.push(n);
+		};
+		for (const rel of list) add(rel);
+	}
 }
 
 /**
- * The seed with the overlay applied.
- * @param {{ seed: string, overlay?: string|null }} o  overlay null: none
+ * The seed with the overlay applied, then the sources (SOURCES).
+ * @param {{ seed: string, overlay?: string|null, sources?: boolean }} o  overlay null: none; sources false: none
  */
 export function loadRootSource(o) {
 	const src = new RootSource();
 	const skipped = src.addTar(new Uint8Array(fs.readFileSync(o.seed)));
 	if (o.overlay !== null) src.addOverlay(o.overlay ?? OVERLAY);
+	if (o.sources !== false) src.addSources();
 	return { src, skipped };
 }

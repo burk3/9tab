@@ -21,7 +21,7 @@
  *   dhcpd's binding by client id, its address); one that leaves is
  *   dropped. Every entry ends `role=first`, `role=cpu` or `role=term`
  *   (from the peers list; ndb/cs, dhcpd and ipconfig ignore it): the
- *   grid program (sys/src/cmd/grid.c) shows it. Names: `names()` below. ndb/cs on every node sees a new file
+ *   grid program (sys/src/cmd/grid) shows it. Names: `names()` below. ndb/cs on every node sees a new file
  *   by itself (libndb re-opens a database file whose qid changed before
  *   each search), so nothing writes `refresh` to /net/cs.
  *

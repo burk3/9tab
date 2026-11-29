@@ -543,7 +543,7 @@ and `files` keyed `[grid, path]`; a commit is one transaction).
 ## Root files on first use
 
 The root holds the whole system root (the seed with the overlay applied,
-`tools/rootsrc.mjs`), but a first node downloads only the base image up
+then the sources below, `tools/rootsrc.mjs`), but a first node downloads only the base image up
 front, `build/root.tar.gz` (or `build/root.tar`, above): every directory,
 every file of the overlay `root/`, and the files `tools/root.proto`
 chooses: what a boot to a prompt opens on a first node, a `cpu` joiner
@@ -587,6 +587,26 @@ contents from `build/rootfiles/` beside the image instead
 `host/cli.mjs --root` and a `--hub` first node find the manifest beside
 the image by themselves), with the same checks.
 
+The root carries the sources of the overlay's own programs, so they
+are edited and rebuilt in the grid with the compilers the seed has:
+`SOURCES` in `tools/rootsrc.mjs` lists them as paths of this
+repository's `sys/`, each at the same path in the root (`_aux` is
+`aux`): `/sys/src/cmd/mandel`, `/sys/src/cmd/grid`,
+`/sys/src/cmd/aux/kbdfs`, and what their mkfiles include that the seed
+lacks, the forks `/sys/src/cmd/mkone` and `/sys/src/mkfile.proto`. They
+are manifest files (new files 0664 and directories 0775, their parent's
+owner and group, the seed's newest mtime), not in the base image but for
+their directories. Each program has one recipe, its mkfile: in the grid,
+`cd /sys/src/cmd/mandel; mk install` installs over `/arm64/bin/mandel`;
+`tools/mkarm64.mjs` runs the same `mk` in the 9front VM, in the
+sources bound at those paths with the forks bound over the VM's, so a
+build in the grid from unchanged sources gives the checked-in binary
+byte for byte (the linker's symbol table records the source's
+directory). `#/boot`'s `boot` (`sys/src/9/boot/boot.c`) belongs to the
+kernel image and is not in the root. `test/rootsrc.test.mjs` checks that
+every source `sys/src/9/boot/BINARIES` lists for an overlay binary is
+in the root with its hash, and that the three builds give those binaries.
+
 Fetched contents live in the tab, within a budget: `LAZY_BUDGET`
 (64 MiB, `host/rootfs.mjs`) of loaded manifest contents; beyond it the
 least recently used that no fid has open (`Node.opens`; a connection
@@ -603,7 +623,7 @@ node host/cli.mjs [--jit]       # boot it under Node (Ctrl-] quits); --hub mode:
 node tools/mkseedroot.mjs       # base root image from the seed (tools/root.proto) -> build/root.tar.gz and the same tar plain, build/root.tar (for the hub to compress), the manifest of the rest build/root.files.txt and its contents build/rootfiles/; --full: everything in one image, no manifest
 node tools/rootuse.mjs          # which files the three kinds of boot open (the base set); --proto tools/root.proto: must be none
 node host/cli.mjs --root build/root.tar.gz   # boot the stock way onto that tree and its manifest (behind #Z) [--service cpu] [--key k] [--state dir]
-node tools/mkarm64.mjs          # rebuild the checked-in arm64 binaries in the 9front VM (QEMU): #/boot's boot, kbdfs, grid, mandel
+node tools/mkarm64.mjs          # rebuild the checked-in arm64 binaries in the 9front VM (QEMU): #/boot's boot, kbdfs, grid, mandel (the programs by their mkfiles, at their root paths)
 node --test test/               # tests
 ```
 
@@ -678,7 +698,7 @@ every new kernel-stack high-water mark). Without a root and
 The overlay `root/` holds files 9back adds to or replaces in the root
 image (and the bootfs takes binaries from): a patched kbdfs
 (`sys/src/cmd/_aux/kbdfs`, built by `tools/mkarm64.mjs`), `/arm64/bin/grid`
-(`sys/src/cmd/grid.c`, built by `tools/mkarm64.mjs`: a rio program
+(`sys/src/cmd/grid`, built by `tools/mkarm64.mjs`: a rio program
 listing the nodes of `/lib/ndb/grid`, re-read when its qid or mtime
 changes, polled every second; one row each with name, role and address
 (the address, then the role, left out when the window is too narrow), a

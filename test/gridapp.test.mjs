@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The grid program (sys/src/cmd/grid.c, started by riostart) on a grid
+// The grid program (sys/src/cmd/grid, started by riostart) on a grid
 // terminal's screen (node --test): a first node, a cpu node and a terminal
 // with a 640x480 screen on a createLoopHub(). The rows come from
 // /lib/ndb/grid with its role= attribute (first and cpu clickable,

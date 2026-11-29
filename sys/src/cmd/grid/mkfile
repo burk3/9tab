@@ -1,0 +1,8 @@
+</$objtype/mkfile
+
+BIN=/$objtype/bin
+
+TARG=grid
+OFILES=grid.$O
+
+</sys/src/cmd/mkone
