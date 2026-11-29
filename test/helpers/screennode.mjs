@@ -8,7 +8,8 @@
 import fs from "node:fs";
 import zlib from "node:zlib";
 import { boot } from "../../host/kernel.mjs";
-import { loadRootImage, bootConf } from "../../host/rootimage.mjs";
+import { bootConf } from "../../host/rootimage.mjs";
+import { loadRootImageFile } from "../../host/rootdisk.mjs";
 import { IMAGE, WASM, WASMJIT } from "./console.mjs";
 
 /* colours, as the fake screen holds them (RGB) */
@@ -119,7 +120,7 @@ export class ScreenNode {
 
 	async start() {
 		const o = this.o;
-		const img = o.image === false ? null : await loadRootImage(new Uint8Array(fs.readFileSync(IMAGE)));
+		const img = o.image === false ? null : await loadRootImageFile(IMAGE);
 		this.tree = img?.tree;
 		this.t0 = performance.now();
 		this.k = await boot({

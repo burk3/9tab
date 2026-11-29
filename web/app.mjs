@@ -308,6 +308,8 @@ async function runNode(p, fresh) {
 				cons.note('9back: the export failed: ' + m.error);
 				break;
 			}
+			cons.note(`9back: exported the grid's own files: ${m.files ?? 0} files that differ from the root image`
+				+ (m.gone ? ` (${m.gone} of the image's removed, which a tar cannot say)` : ''));
 			const url = URL.createObjectURL(new Blob([m.data], { type: 'application/gzip' }));
 			const a = h('a', { href: url, download: `9back-${p.name}-${shortGrid(p.grid)}.tar.gz` });
 			document.body.append(a);
@@ -521,12 +523,14 @@ function nodeView(p, hub, fresh, scr, onExport) {
 
 	// files panel (first node): saved in this browser, exported on request
 	const exportBtn = h('button', { type: 'button', onclick: () => { exportBtn.disabled = true; exportBtn.textContent = 'Exporting…'; onExport(); } },
-		'Export the files (.tar.gz)');
+		"Export the grid's own files (.tar.gz)");
 	const filesPanel = p.role === 'first' ? h('details', { class: 'panel files' },
 		h('summary', {}, h('span', { class: 'ptitle' }, 'files'), h('span', { class: 'pnote' }, 'saved in this browser')),
 		h('div', { class: 'pbody' },
 			h('p', { class: 'fine' }, 'Every file of the grid is kept in this browser as it changes; '
 				+ 'start this grid again from the front door (Resume) to bring it back.'),
+			h('p', { class: 'fine' }, "The export holds the grid's own files: those written, created or changed "
+				+ "here, everything that differs from the 9front system the site serves (not the system itself)."),
 			exportBtn)) : null;
 
 	const main = h('main', { class: 'node' + (fresh ? ' fresh' : '') },
@@ -546,7 +550,7 @@ function nodeView(p, hub, fresh, scr, onExport) {
 		root, consoleEl, kstate, counters, showLog,
 		exported() {
 			exportBtn.disabled = false;
-			exportBtn.textContent = 'Export the files (.tar.gz)';
+			exportBtn.textContent = "Export the grid's own files (.tar.gz)";
 		},
 		/** @param {boolean} hubbed @param {string} state */
 		setNet(hubbed, state) {

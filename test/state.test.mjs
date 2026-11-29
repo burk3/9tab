@@ -15,6 +15,7 @@ import { spawn } from "node:child_process";
 import { Node, missing, ROOT, WASM, IMAGE, TERMPROMPT } from "./helpers/console.mjs";
 import { createLoopHub } from "../host/ether.mjs";
 import { runNode } from "../host/node.mjs";
+import { diskFiles } from "../host/rootdisk.mjs";
 import { MemoryStore } from "../host/rootstate.mjs";
 import { DirStore } from "../host/statedir.mjs";
 
@@ -40,7 +41,7 @@ class FirstNode extends Node {
 		this.t0 = performance.now();
 		this.node = await runNode({
 			wasm: fs.readFileSync(WASM), jit: false, role: "first", name: "fs", grid: G, key: KEY, port,
-			root: new Uint8Array(fs.readFileSync(IMAGE)), state: this.store,
+			root: new Uint8Array(fs.readFileSync(IMAGE)), rootFiles: diskFiles(IMAGE) ?? undefined, state: this.store,
 			onConsole: (b) => {
 				this.text += this.dec.decode(b, { stream: true }).replaceAll("\r\n", "\n");
 				for (const w of this.waiters.splice(0)) w();

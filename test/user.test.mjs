@@ -123,7 +123,8 @@ test("a nil dereference: suicide message, Broken, killable", async () => {
 
 test("a CPU-bound program does not stop the console", async () => {
 	const t0 = performance.now();
-	await sh.run("spin 3 &");
+	/* the guest program, not 9front's spin (the model checker, /bin/spin) */
+	await sh.run("$home/bin/arm64/spin 3 &");
 	assert.equal(await sh.run("echo alive"), "alive\n");
 	const dt = performance.now() - t0;
 	assert.ok(dt < 1500, `console answered after ${dt.toFixed(0)} ms`);

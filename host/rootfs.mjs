@@ -12,6 +12,15 @@
  * lazy results) are borrowed, not copied: the tree never writes into them;
  * the first modification copies the file into a buffer of its own.
  *
+ * A lazy file written with `refetch` (the root image's manifest files,
+ * host/rootimage.mjs) has a source that can be called again: once loaded,
+ * its content counts against the tree's `budget` (LAZY_BUDGET), and the
+ * least recently used of those that no fid has open (`Node.opens`) are
+ * dropped back to lazy when the loaded total is over it. A refetchable
+ * file that is written, truncated or replaced is the tree's own from then
+ * on (its `source` is gone) and is never dropped. `onLoad` hears every
+ * call of a lazy source (tools/rootuse.mjs records what a boot opens).
+ *
  * @module rootfs
  */
 
@@ -33,6 +42,14 @@ const EMPTY = new Uint8Array(0);
 const utf8 = new TextEncoder();
 
 /**
+ * Bytes of loaded refetchable content (files that can be fetched again) a
+ * tree keeps by default; beyond it the least recently used, unopened ones
+ * go back to lazy. A tab that reads all of /lib keeps at most this much of
+ * it (plus what programs hold open).
+ */
+export const LAZY_BUDGET = 64 << 20;
+
+/**
  * @typedef {() => (Uint8Array | Promise<Uint8Array>)} LazySource
  * @typedef {Uint8Array | ArrayBuffer | string | LazySource} FileData
  *
@@ -44,8 +61,10 @@ const utf8 = new TextEncoder();
  * @property {number} [mtime]  seconds since the epoch
  * @property {boolean} [parents] create missing parent directories (default true)
  *
- * @typedef {NodeOpts & { length?: number }} FileOpts
- *   `length`: the size of a lazy file, so stat and directory reads need not load it.
+ * @typedef {NodeOpts & { length?: number, refetch?: boolean }} FileOpts
+ *   `length`: the size of a lazy file, so stat and directory reads need not load it;
+ *   `refetch`: the lazy source can be called again, so the loaded content may be
+ *   dropped under the tree's budget.
  *
  * @typedef {object} StatInfo
  * @property {string} name
@@ -102,6 +121,16 @@ export class Node {
 		this.lazy = null;
 		/** @type {Promise<void> | null} */
 		this.loading = null;
+		/**
+		 * The refetchable source whose content this file holds (loaded or not),
+		 * null once the file is the tree's own (written, truncated, replaced).
+		 * @type {LazySource | null}
+		 */
+		this.source = null;
+		/** Bytes this file's loaded content counts in the tree's budget (0: not counted). */
+		this.cached = 0;
+		/** Fids holding the file open, and other pins: its loaded content is not dropped meanwhile. */
+		this.opens = 0;
 		/** Number of fids holding this DMEXCL file open. */
 		this.excl = 0;
 		this.removed = false;
@@ -149,6 +178,7 @@ export class Tree {
 	 * @param {number} [opts.mode] root permission bits (default 0775)
 	 * @param {() => number} [opts.now] clock in seconds (default wall clock)
 	 * @param {(ev: ChangeEvent) => void} [opts.onChange]
+	 * @param {number} [opts.budget] bytes of loaded refetchable content kept (default LAZY_BUDGET)
 	 */
 	constructor(opts = {}) {
 		this.uid = opts.uid ?? 'glenda';
@@ -156,6 +186,14 @@ export class Tree {
 		this.now = opts.now ?? (() => Math.floor(Date.now() / 1000));
 		/** @type {((ev: ChangeEvent) => void) | null} */
 		this.onChange = opts.onChange ?? null;
+		/** @type {((node: Node) => void) | null} called whenever a lazy source is called */
+		this.onLoad = null;
+		this.budget = opts.budget ?? LAZY_BUDGET;
+		/** loaded refetchable files, least recently used first */
+		/** @type {Map<Node, true>} */
+		this._lru = new Map();
+		/** bytes: loaded refetchable content counted; loads: lazy sources called; evictions: contents dropped */
+		this.lazyStats = { bytes: 0, loads: 0, evictions: 0 };
 		this._next = 0;
 		this.root = this._node('/', (DMDIR | ((opts.mode ?? 0o775) & 0o777)) >>> 0, this.uid, this.gid);
 	}
@@ -290,11 +328,13 @@ export class Tree {
 		}
 		const d = toData(data);
 		n.loading = null;
+		this._own(n);
 		if (typeof d === 'function') {
 			n.lazy = d;
 			n.data = EMPTY;
 			n.borrowed = false;
 			n.length = opts.length ?? -1;
+			if (opts.refetch) n.source = d;
 		} else {
 			n.lazy = null;
 			n.data = d;
@@ -400,6 +440,54 @@ export class Tree {
 		dir.mtime = dir.atime = this.now();
 		dir.vers++;
 		n.removed = true;
+		this._uncount(n);
+	}
+
+	/**
+	 * The file is the tree's own from now on: its content is no longer the
+	 * refetchable source's and is never dropped.
+	 * @param {Node} n
+	 */
+	_own(n) {
+		n.source = null;
+		this._uncount(n);
+	}
+
+	/** @param {Node} n  take n's loaded content out of the budget */
+	_uncount(n) {
+		if (!n.cached) return;
+		this._lru.delete(n);
+		this.lazyStats.bytes -= n.cached;
+		n.cached = 0;
+	}
+
+	/**
+	 * n was used: it is the most recently used of the dropped-when-over-budget files.
+	 * @param {Node} n
+	 */
+	touch(n) {
+		if (!n.cached) return;
+		this._lru.delete(n);
+		this._lru.set(n, true);
+	}
+
+	/**
+	 * Drop loaded refetchable contents, least recently used first, until the
+	 * total is within the budget; files open (or pinned) and `keep` stay.
+	 * @param {Node | null} [keep]
+	 */
+	evict(keep = null) {
+		const st = this.lazyStats;
+		if (st.bytes <= this.budget) return;
+		for (const n of this._lru.keys()) {
+			if (st.bytes <= this.budget) break;
+			if (n === keep || n.opens > 0 || n.loading || !n.source) continue;
+			this._uncount(n);
+			n.lazy = n.source;
+			n.data = EMPTY;
+			n.borrowed = false;
+			st.evictions++;
+		}
 	}
 
 	/**
@@ -415,7 +503,9 @@ export class Tree {
 		if (!src) return null;
 		if (n.loading) return n.loading;
 		let v;
+		this.lazyStats.loads++;
 		try {
+			this.onLoad?.(n);
 			v = src();
 		} catch (e) {
 			return Promise.reject(e);
@@ -444,6 +534,12 @@ export class Tree {
 		n.data = b;
 		n.borrowed = true;
 		n.length = b.length;
+		if (n.source === src && !n.removed && b.length) {
+			n.cached = b.length;
+			this.lazyStats.bytes += b.length;
+			this._lru.set(n, true);
+			this.evict(n);
+		}
 	}
 
 	/**
@@ -454,6 +550,7 @@ export class Tree {
 	 * @param {string} user
 	 */
 	_write(n, off, src, user) {
+		this._own(n);
 		const end = off + src.length;
 		const valid = Math.min(n.data.length, Math.max(n.length, 0));
 		if (n.borrowed || end > n.data.length) {
@@ -481,6 +578,7 @@ export class Tree {
 	 * @param {boolean} [quiet]
 	 */
 	_truncate(n, len, user, quiet = false) {
+		this._own(n);
 		n.lazy = null;
 		n.loading = null;
 		if (n.length < 0) n.length = 0;

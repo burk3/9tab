@@ -34,7 +34,12 @@
  * all at start, every file's quick encodings before any best pass). The
  * passes run on zlib's thread pool, never blocking the event loop (and the
  * switch on it); a file's bytes are held only while a pass uses them.
- * Range requests get ranges of the unencoded file.
+ * The encodings kept are bounded (maxCache): beyond it the least recently
+ * used files' are dropped. Range requests get ranges of the unencoded file.
+ * The root's content-addressed files (CONTENT_PREFIX, build/rootfiles/)
+ * are compressible whatever their names, all but small ones fast pass
+ * first, never prepared at start, and `Cache-Control: public,
+ * max-age=31536000, immutable` (a name is its content's hash).
  *
  * The switch learns MACs from frame sources with ageing; a MAC belongs to
  * the first socket of the grid that uses it (as a frame source or in its
@@ -105,6 +110,19 @@ export const COMPRESSIBLE = new Set(['.html', '.htm', '.js', '.mjs', '.css', '.j
 /** Files at least this big get a fast brotli pass first and the best one in the background. */
 const BIGFILE = 256 << 10;
 /**
+ * The same for the root's contents (build/rootfiles/): a program's binary
+ * is read when it runs, so all but small ones get the fast pass first.
+ */
+const SMALLCONTENT = 16 << 10;
+/**
+ * The content-addressed files of the root (tools/mkseedroot.mjs,
+ * host/rootfiles.mjs): served compressed whatever their names, cached by
+ * clients for good, never prepared at start.
+ */
+export const CONTENT_PREFIX = '/build/rootfiles/';
+/** Cache-Control of a content-addressed file: its name is its content's hash, so it never changes. */
+export const IMMUTABLE = 'public, max-age=31536000, immutable';
+/**
  * Brotli quality of the fast pass and of the best one. A 5 MB kernel:
  * about 50 ms and 7 s; the 22.5 MiB root tar: 0.2 s (3.06 MB) and 25 s
  * (2.26 MB), on a desktop.
@@ -173,6 +191,9 @@ const versionOf = (st) => `${st.size.toString(16)}-${Math.round(st.mtimeMs * 100
  * @property {boolean} [precompress]    at listen, prepare the encodings of the kernels (build/*.wasm) and
  *                                      the site's files in the background, default false (the CLI: true)
  * @property {number} [maxCompress]     larger files go uncompressed, default 64 MiB
+ * @property {number} [maxCache]        bytes of encoded bodies kept in memory; beyond it the least
+ *                                      recently used files' encodings are dropped (made again when
+ *                                      asked for), default 256 MiB
  * @property {() => number} [now]       clock in ms (tests)
  * @property {(msg: string) => void} [log]
  * @property {(msg: string) => void} [warn]  default console.warn
@@ -227,7 +248,7 @@ export function createHub(opts = {}) {
 		root: process.cwd(), port: 8080, host: '0.0.0.0', pingInterval: 5000, pingTimeout: 15000,
 		maxSocketsPerGrid: 64, maxSocketsPerAddr: 32, maxMessage: 65536, maxControl: 4096, maxMacsPerSocket: 8,
 		macAge: 300000, gridIdle: 60000, maxBuffered: 1 << 20, crossOriginIsolation: true,
-		compress: true, precompress: false, maxCompress: 64 << 20,
+		compress: true, precompress: false, maxCompress: 64 << 20, maxCache: 256 << 20,
 		now: () => Date.now(), log: () => {}, ...opts,
 	};
 	const root = resolve(o.root);
@@ -237,7 +258,7 @@ export function createHub(opts = {}) {
 	const perAddr = new Map();
 	/** @type {Set<Conn>} */
 	const allConns = new Set();
-	const stats = { upgrades: 0, rejected: 0, protocolErrors: 0, compressions: { gzip: 0, br: 0, brBest: 0 } };
+	const stats = { upgrades: 0, rejected: 0, protocolErrors: 0, compressions: { gzip: 0, br: 0, brBest: 0 }, encodedBytes: 0 };
 	/* join times are strictly increasing, so the peers list has one stable join order */
 	let lastSince = 0;
 	const nextSince = () => (lastSince = Math.max(o.now(), lastSince + 1));
@@ -596,24 +617,60 @@ export function createHub(opts = {}) {
 	 * @property {number} users      passes using data; the bytes are let go when none is left
 	 * @property {Promise<Buffer | null> | null} gzip
 	 * @property {Promise<Buffer | null> | null} br       the fast pass (big files), or the only one
+	 * @property {number} brLen     its length once done and kept
 	 * @property {Buffer | null} brBest   the best pass, once done
+	 * @property {number} bytes     encoded bytes kept (counted against maxCache)
 	 * @property {Promise<void> | null} best  the best pass, once queued
 	 * @property {boolean} small     one brotli pass at the best quality
 	 */
+	/** least recently used first */
 	/** @type {Map<string, Encodings>} */
 	const encs = new Map();
+	/** bytes of encoded bodies kept in encs */
+	let encBytes = 0;
 	/** best brotli passes run one at a time, behind each other */
 	let bestChain = Promise.resolve();
 	const STALE = new Error('the file changed while it was read');
 
-	/** @param {string} file @param {import('node:fs').Stats} st @returns {Encodings} */
-	function encodingsOf(file, st) {
+	/** @param {string} file  drop the file's encodings */
+	function forget(file) {
+		const e = encs.get(file);
+		if (!e) return;
+		encs.delete(file);
+		encBytes -= e.bytes;
+		stats.encodedBytes = encBytes;
+	}
+
+	/**
+	 * A pass of `e` kept `delta` more bytes: count them, and drop the least
+	 * recently used files' encodings while the total is over maxCache.
+	 * @param {string} file @param {Encodings} e @param {number} delta
+	 */
+	function account(file, e, delta) {
+		if (encs.get(file) !== e) return;
+		e.bytes += delta;
+		encBytes += delta;
+		for (const [f, x] of encs) {
+			if (encBytes <= o.maxCache) break;
+			if (x === e) continue;
+			forget(f);
+		}
+		stats.encodedBytes = encBytes;
+	}
+
+	/**
+	 * @param {string} file @param {import('node:fs').Stats} st @param {boolean} [content] a content-addressed file
+	 * @returns {Encodings}
+	 */
+	function encodingsOf(file, st, content = false) {
 		const ver = versionOf(st);
 		let e = encs.get(file);
 		if (!e || e.ver !== ver) {
-			e = { ver, size: st.size, data: null, users: 0, gzip: null, br: null, brBest: null, best: null, small: st.size < BIGFILE };
-			encs.set(file, e);
-		}
+			forget(file);
+			e = { ver, size: st.size, data: null, users: 0, gzip: null, br: null, brLen: 0, brBest: null, best: null, bytes: 0,
+				small: st.size < (content ? SMALLCONTENT : BIGFILE) };
+		} else encs.delete(file);
+		encs.set(file, e);	/* the most recently used */
 		return e;
 	}
 
@@ -659,8 +716,11 @@ export function createHub(opts = {}) {
 			if (encs.get(file) === e && z.length < e.size) {
 				e.brBest = z;
 				e.br = null;
+				const was = e.brLen;
+				e.brLen = 0;
+				account(file, e, z.length - was);
 			}
-		}).catch(() => { if (encs.get(file) === e) encs.delete(file); }));
+		}).catch(() => { if (encs.get(file) === e) forget(file); }));
 	}
 
 	/**
@@ -672,20 +732,35 @@ export function createHub(opts = {}) {
 	 */
 	async function encoded(file, e, coding) {
 		if (coding === 'gzip') {
-			const z = await (e.gzip ??= withSource(file, e, gzip).then((z) => { stats.compressions.gzip++; return z.length < e.size ? z : null; }));
+			const z = await (e.gzip ??= withSource(file, e, gzip).then((z) => {
+				stats.compressions.gzip++;
+				if (z.length >= e.size) return null;
+				account(file, e, z.length);
+				return z;
+			}));
 			return z && { body: z, tag: 'gz' };
 		}
 		if (e.brBest) return { body: e.brBest, tag: 'br' + BR_BEST };
 		queueBest(file, e);
 		const q = e.small ? BR_BEST : BR_FAST;
-		const p = (e.br ??= withSource(file, e, (b) => brotli(b, q)).then((z) => { stats.compressions.br++; return z.length < e.size ? z : null; }));
+		const p = (e.br ??= withSource(file, e, (b) => brotli(b, q)).then((z) => {
+			stats.compressions.br++;
+			if (z.length >= e.size) return null;
+			if (!e.brBest) {
+				e.brLen = z.length;
+				account(file, e, z.length);
+			}
+			return z;
+		}));
 		const z = await p;
 		return z && { body: z, tag: 'br' + q };
 	}
 
 	/**
 	 * Prepare every encoding of the kernels and the site's files now, in the
-	 * background, so that the first visitors get the best brotli at once.
+	 * background, so that the first visitors get the best brotli at once:
+	 * the files at the top of each mount, so not the root's contents
+	 * (build/rootfiles/, 9,000 files, compressed when asked for).
 	 */
 	async function precompress() {
 		/** @type {string[]} */
@@ -727,17 +802,20 @@ export function createHub(opts = {}) {
 		const { file, st } = hit;
 		const size = st.size;
 		const ver = versionOf(st);
-		const dot = file.lastIndexOf('.');
-		const ext = file.slice(dot).toLowerCase();
-		const compressible = o.compress && COMPRESSIBLE.has(ext) && size > 0 && size <= o.maxCompress;
+		const content = p.startsWith(CONTENT_PREFIX);
+		const base = file.slice(Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1);
+		const dot = base.lastIndexOf('.');
+		const ext = dot < 0 ? '' : base.slice(dot).toLowerCase();
+		const compressible = o.compress && (content || COMPRESSIBLE.has(ext)) && size > 0 && size <= o.maxCompress;
 		const range = req.headers.range;
 		/* a range is a range of the identity: ranges never get an encoded body */
 		const coding = compressible && !range ? negotiate(/** @type {string|undefined} */ (req.headers['accept-encoding'])) : 'identity';
+		const cache = content ? IMMUTABLE : 'no-cache';
 		/** @type {Record<string, string | number>} */
 		const h = {
 			'Content-Type': MIME[/** @type {keyof MIME} */ (ext)] ?? 'application/octet-stream',
 			'Last-Modified': st.mtime.toUTCString(),
-			'Cache-Control': 'no-cache',
+			'Cache-Control': cache,
 			'X-Content-Type-Options': 'nosniff',
 		};
 		if (compressible) h['Vary'] = 'Accept-Encoding';
@@ -764,7 +842,7 @@ export function createHub(opts = {}) {
 		}
 		if (fresh) {
 			/** @type {Record<string, string | number>} */
-			const h304 = { ETag: matched ?? `"${ver}"`, 'Cache-Control': 'no-cache', 'Last-Modified': h['Last-Modified'] };
+			const h304 = { ETag: matched ?? `"${ver}"`, 'Cache-Control': cache, 'Last-Modified': h['Last-Modified'] };
 			if (compressible) h304['Vary'] = 'Accept-Encoding';
 			res.writeHead(304, h304);
 			return res.end();
@@ -772,7 +850,7 @@ export function createHub(opts = {}) {
 		if (coding !== 'identity') {
 			let enc;
 			try {
-				enc = await encoded(file, encodingsOf(file, st), coding);
+				enc = await encoded(file, encodingsOf(file, st, content), coding);
 			} catch (err) {
 				if (err !== STALE || attempt > 2) throw err;
 				/* the file changed under us: serve the version that is there now */

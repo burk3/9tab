@@ -7,7 +7,8 @@
  *   key in #Z/nvram from the join key (rootimage machineNvram, authkeys
  *   gridSecrets), the ether port, its address learnt from its frames and
  *   published in its hello (ipwatch);
- * - the first node: the root image behind #Z, with the grid's files
+ * - the first node: the root image behind #Z, with its manifest's files
+ *   loaded on first use (`rootFiles`, host/rootimage.mjs), with the grid's files
  *   (grid.mjs: /adm/keys, /lib/ndb/grid kept current from the peers and
  *   dhcpd's lease records, /cfg/<name>/cpustart);
  * - a joiner whose hello name another node has already: its console says
@@ -41,7 +42,7 @@ import { boot } from './kernel.mjs';
 import { nodeConf } from './gridconf.mjs';
 import { loadRootImage, machineNvram, checkBootConf } from './rootimage.mjs';
 import { firstNode, names, macHex, hostFiles } from './grid.mjs';
-import { openState } from './rootstate.mjs';
+import { openState, baseline, ownFiles } from './rootstate.mjs';
 import { followFirst, watchRootReset, GONE, BACK, RETURNED, LOST, LINKED, NEWFIRST, RESET } from './follow.mjs';
 import { watchAddress } from './ipwatch.mjs';
 import { jitUnusable } from './jit.mjs';
@@ -57,6 +58,9 @@ import { jitUnusable } from './jit.mjs';
  * @property {string} [confText] the whole boot configuration (a page's nodeConf), instead
  * @property {any} [port]    the ether port (host/ether.mjs)
  * @property {Uint8Array|ReadableStream<Uint8Array>} [root]  the root image (first node)
+ * @property {import('./rootimage.mjs').RootFiles | { missing: string }} [rootFiles]  the image's manifest
+ *   and how its files are loaded on first use (rootimage.mjs); `missing`: there is none, and why (one
+ *   console line says the rest of the system is not available)
  * @property {import('./rootstate.mjs').StateStore} [state]  where the first node's tree keeps its changes
  * @property {object} [device]  the hello's device object (the address is added to it)
  * @property {boolean} [jit]  run user code with the JIT (default: when `wasm` is a JIT kernel)
@@ -122,16 +126,22 @@ export async function runNode(o) {
 	let fs, tree, grid;
 	/** @type {import('./rootstate.mjs').PersistentTree | null} */
 	let persist = null;
+	/** @type {Map<string, import('./rootstate.mjs').BaseEntry> | null} the tree as loaded from the image */
+	let base = null;
 	if (o.role === 'first') {
 		if (!o.root) throw new Error('the first node needs a root image');
 		if (!o.port) throw new Error('the first node needs an ether port');
-		const img = await loadRootImage(o.root);
+		const rf = o.rootFiles && 'manifest' in o.rootFiles ? o.rootFiles : undefined;
+		const img = await loadRootImage(o.root, { files: rf });
 		fs = img.fs;
 		tree = img.tree;
+		if (o.rootFiles && 'missing' in o.rootFiles)
+			onConsole(enc.encode(`9back: ${o.rootFiles.missing}; only the base system is here, the rest of the 9front system is not available\n`));
 		if (o.state) persist = await openState(tree, o.state, {
 			exclude: hostFiles(o.name),
 			onLine: (l) => onConsole(enc.encode(`\n${l}\n`)),
 		});
+		base = persist?.base ?? baseline(tree);
 		grid = firstNode(tree, { name: o.name, mac: o.port.mac, key: o.key });
 		grid.update(o.port.peers);
 	}
@@ -242,6 +252,11 @@ export async function runNode(o) {
 		done,
 		/** the first node's persistent tree, when it has a state store */
 		state: persist,
+		/** The first node's own files: everything that differs from the image (rootstate.mjs ownFiles). */
+		ownFiles() {
+			if (!tree || !base) throw new Error('this node has no tree of its own');
+			return ownFiles(tree, base);
+		},
 		get kernel() { return k; },
 		/** whether user code runs with the JIT */
 		get jit() { return jit; },

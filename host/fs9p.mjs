@@ -360,6 +360,14 @@ export class Connection {
 	/** Number of requests waiting (for lazy loads). */
 	get npending() { return this.pending.size; }
 
+	/** The client went away: every fid is clunked (ORCLOSE honoured), pending requests dropped. */
+	close() {
+		for (const e of this.pending.values()) e.cancelled = true;
+		this.pending.clear();
+		for (const x of this.fids.values()) this._release(x, true);
+		this.fids.clear();
+	}
+
 	/**
 	 * Serve one T-message.
 	 * @param {Uint8Array} t exactly one complete T-message
@@ -459,6 +467,10 @@ export class Connection {
 		if (rclose && x.omode !== -1 && (x.omode & ORCLOSE)) {
 			const n = x.node;
 			if (n.parent && !(n.isDir && n.children.size)) this.tree._remove(n);
+		}
+		if (x.omode !== -1) {
+			x.node.opens--;
+			this.tree.touch(x.node);
 		}
 		x.omode = -1;
 		x.dirlist = null;
@@ -581,6 +593,8 @@ export class Connection {
 		x.diroff = 0;
 		x.dirlist = null;
 		n.atime = this.tree.now();
+		n.opens++;
+		this.tree.touch(n);
 		return this._ropen(Ropen, f.tag, n);
 	}
 
@@ -613,6 +627,7 @@ export class Connection {
 		x.omode = mode;
 		x.diroff = 0;
 		x.dirlist = null;
+		n.opens++;
 		return this._ropen(Rcreate, f.tag, n);
 	}
 

@@ -76,6 +76,8 @@ export const RETRYMS = 30000;
  * @property {number} mtime
  * @property {number} length
  * @property {Uint8Array} data
+ * @property {import('./rootfs.mjs').LazySource | null} src  a manifest file's refetchable source
+ *   (its content need not be loaded to be the image's)
  */
 
 /** @param {string} p */
@@ -103,7 +105,7 @@ export function baseline(tree) {
 	/** @param {import('./rootfs.mjs').Node} n @param {string} p */
 	const walk = (n, p) => {
 		m.set(p, { node: n, dir: n.isDir, mode: n.mode, uid: n.uid, gid: n.gid, muid: n.muid, mtime: n.mtime,
-			length: n.length, data: n.data });
+			length: n.length, data: n.data, src: n.source });
 		if (n.children) for (const c of n.children.values()) walk(c, p === '/' ? '/' + c.name : p + '/' + c.name);
 	};
 	walk(tree.root, '/');
@@ -119,9 +121,34 @@ function sameBytes(a, alen, b, blen) {
 	return true;
 }
 
+/** @param {import('./rootfs.mjs').Node} n @param {BaseEntry | undefined} b  same attributes as the image's */
+const sameAttrs = (n, b) => !!b && b.mode === n.mode && b.uid === n.uid && b.gid === n.gid && b.muid === n.muid && b.mtime === n.mtime;
+
+/**
+ * The image's file at its own path, holding the image's (refetchable)
+ * content, loaded or not: the content is the image's without comparing it.
+ * @param {import('./rootfs.mjs').Node} n @param {BaseEntry | undefined} b
+ */
+const imageContent = (n, b) => !!b && !b.dir && b.node === n && b.src !== null && n.source === b.src;
+
+/**
+ * Whether the record of a path needs the content of a lazy file there
+ * (it differs from the image's in some way): load it first. A lazy file
+ * that is the image's, attributes and all, needs no load: it has no record.
+ * @param {import('./rootfs.mjs').Tree} tree
+ * @param {Map<string, BaseEntry>} base
+ * @param {string} path
+ */
+export function needsLoad(tree, base, path) {
+	const n = tree.walk(path);
+	if (!n || !n.lazy) return false;
+	const b = base.get(path);
+	return !(imageContent(n, b) && sameAttrs(n, b));
+}
+
 /**
  * The record a path needs now (null: none, the path is the image's).
- * A lazy file must be loaded first.
+ * A lazy file must be loaded first when needsLoad says so.
  * @param {import('./rootfs.mjs').Tree} tree
  * @param {Map<string, BaseEntry>} base
  * @param {string} path
@@ -134,13 +161,14 @@ export function recordOf(tree, base, path) {
 	const attrs = { mode: n.mode, uid: n.uid, gid: n.gid, muid: n.muid, mtime: n.mtime };
 	if (n.isDir) {
 		const fresh = !b || b.node !== n;
-		if (!fresh && b.dir && b.mode === n.mode && b.uid === n.uid && b.gid === n.gid && b.muid === n.muid
-		    && b.mtime === n.mtime) return null;
+		if (!fresh && b.dir && sameAttrs(n, b)) return null;
 		return { path, kind: 'dir', ...attrs, fresh };
 	}
+	/* a refetchable image file not loaded at load time has no bytes in the baseline to compare */
+	if (b && !b.dir && sameAttrs(n, b) && (imageContent(n, b)
+	    || ((!b.src || b.data.length >= b.length) && sameBytes(n.data, n.length, b.data, b.length))))
+		return null;
 	if (n.lazy) throw new Error(`${path}: lazy file not loaded`);
-	if (b && !b.dir && b.mode === n.mode && b.uid === n.uid && b.gid === n.gid && b.muid === n.muid && b.mtime === n.mtime
-	    && sameBytes(n.data, n.length, b.data, b.length)) return null;
 	const data = new Uint8Array(n.length);
 	data.set(n.data.subarray(0, Math.min(n.data.length, n.length)));
 	return { path, kind: 'file', ...attrs, data };
@@ -198,6 +226,63 @@ export function applyRecords(tree, base, records) {
 			n.muid = b.muid;
 		}
 	}
+}
+
+/**
+ * The grid's own files: every path of the tree that differs from the image
+ * (`base`, its baseline), as tar entries (host/tar.mjs) with the
+ * directories on the way to them, in path order; and the image's paths
+ * that were removed (a tar cannot say so). What the image has unchanged is
+ * not in it: no lazy file of the image is loaded for it. A changed lazy
+ * file is loaded (its record is its whole content).
+ * @param {import('./rootfs.mjs').Tree} tree
+ * @param {Map<string, BaseEntry>} base
+ * @param {{ exclude?: (path: string) => boolean }} [o]
+ * @returns {Promise<{ entries: import('./tar.mjs').TarInput[], files: number, bytes: number, gone: string[] }>}
+ */
+export async function ownFiles(tree, base, o = {}) {
+	const exclude = o.exclude ?? (() => false);
+	/** @type {import('./tar.mjs').TarInput[]} */
+	const entries = [];
+	/** @type {Set<string>} */
+	const emitted = new Set();
+	let files = 0, bytes = 0;
+	/** @param {import('./rootfs.mjs').Node} n @param {string} p */
+	const dirEntry = (n, p) => {
+		if (p === '/' || emitted.has(p)) return;
+		const q = parentOf(p);
+		if (q && q !== '/') dirEntry(/** @type {any} */ (n.parent), q);
+		emitted.add(p);
+		entries.push({ name: p.slice(1), type: 'dir', mode: n.mode & 0o777, uid: n.uid, gid: n.gid, mtime: n.mtime });
+	};
+	/** @param {import('./rootfs.mjs').Node} n @param {string} p */
+	const walk = async (n, p) => {
+		for (const c of [...n.children.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+			const q = p === '/' ? '/' + c.name : p + '/' + c.name;
+			if (exclude(q)) continue;
+			if (c.isDir) {
+				if (recordOf(tree, base, q)) dirEntry(c, q);
+				await walk(c, q);
+				continue;
+			}
+			if (needsLoad(tree, base, q)) {
+				c.opens++;
+				try { await tree.load(c); } finally { c.opens--; }
+			}
+			const r = recordOf(tree, base, q);
+			if (!r || r.kind !== 'file') continue;
+			dirEntry(/** @type {any} */ (c.parent), p);
+			entries.push({ name: q.slice(1), type: 'file', mode: c.mode & 0o777, uid: c.uid, gid: c.gid, mtime: c.mtime, data: /** @type {Uint8Array} */ (r.data) });
+			files++;
+			bytes += /** @type {Uint8Array} */ (r.data).length;
+		}
+	};
+	await walk(tree.root, '/');
+	tree.evict();
+	/** @type {string[]} */
+	const gone = [];
+	for (const p of base.keys()) if (!exclude(p) && !tree.walk(p) && !(parentOf(p) && gone.some((g) => under(p, g)))) gone.push(p);
+	return { entries, files, bytes, gone };
 }
 
 /**
@@ -319,23 +404,51 @@ export async function openState(tree, store, o = {}) {
 	};
 
 	async function flushOnce() {
-		const paths = [...dirty];
+		let paths = [...dirty];
 		dirty = new Set();
 		if (!paths.length) return;
-		/* lazy files: load them first, then take every record at one instant */
-		for (const p of paths) {
-			const n = tree.walk(p);
-			if (n && n.lazy) await tree.load(n);
-		}
+		/*
+		 * lazy files whose record needs their content: load them first (held,
+		 * so that the tree's budget does not drop them meanwhile), then take
+		 * every record at one instant. One that cannot be loaded now (its
+		 * site is unreachable) waits for a later flush.
+		 */
+		/** @type {import('./rootfs.mjs').Node[]} */
+		const held = [];
+		/** @type {string[]} */
+		const later = [];
 		/** @type {StateRecord[]} */
 		const put = [];
 		/** @type {string[]} */
 		const del = [];
-		for (const p of paths) {
-			const r = recordOf(tree, base, p);
-			if (r) put.push(r);
-			else if (saved.has(p)) del.push(p);
+		try {
+			for (const p of paths) {
+				if (!needsLoad(tree, base, p)) continue;
+				const n = /** @type {import('./rootfs.mjs').Node} */ (tree.walk(p));
+				n.opens++;
+				held.push(n);
+				try {
+					await tree.load(n);
+				} catch {
+					later.push(p);
+				}
+			}
+			if (later.length) {
+				const skip = new Set(later);
+				paths = paths.filter((p) => !skip.has(p));
+			}
+			for (const p of paths) {
+				if (needsLoad(tree, base, p)) { later.push(p); continue; }	/* changed again meanwhile */
+				const r = recordOf(tree, base, p);
+				if (r) put.push(r);
+				else if (saved.has(p)) del.push(p);
+			}
+		} finally {
+			for (const n of held) n.opens--;
+			tree.evict();
 		}
+		for (const p of later) dirty.add(p);
+		if (later.length && timer === null && !closed) timer = setTimeout(() => { timer = null; flush(); }, RETRYMS);
 		if (!put.length && !del.length) return;
 		const t = Date.now();
 		try {

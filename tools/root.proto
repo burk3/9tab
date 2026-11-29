@@ -1,72 +1,90 @@
-# The "shell node" root image: which members of the 9front arm64 seed
-# tar go in (tools/mkseedroot.mjs; --full takes everything instead).
+# The base root image: which files of the system root (the 9front arm64
+# seed tar with the overlay root/ applied, tools/rootsrc.mjs) are in the
+# image a first node downloads up front (tools/mkseedroot.mjs).  Every
+# other file is in the manifest beside the image and fetched from the
+# site on first use.  By rule, not by these lines, the image also holds
+# every directory and every file of the overlay root/.
 #
 # Each rule is "+ glob" (include) or "- glob" (exclude), with paths
 # relative to the root.  The last rule that matches a member decides;
 # a member that no rule matches is left out.  Globs: ** crosses '/',
 # * and ? stay inside one path element, [...] is a class, {a,b,c}
 # expands into one rule per alternative.  A glob ending in '/' matches
-# directories only (a mount point or skeleton directory, without its
-# contents).  The parents of every included member are included too,
-# with their seed modes and owners.  The overlay root/ (files 9back adds
-# or replaces) is applied to the seed first and always included.
+# directories only.  The parents of every included member are included
+# too, with their seed modes and owners.
+#
+# What is here, and why:
+#
+# 1. Everything a boot to a prompt opens, for a first node, a cpu joiner
+#    and a term joiner with a screen into rio (the joiners read the root
+#    through the first node, so what they open is loaded on the first
+#    node's tree).  Measured, not guessed: `node tools/rootuse.mjs` boots
+#    the three on a root whose files are all fetched on first use and
+#    lists what they open; `node tools/rootuse.mjs --proto tools/root.proto`
+#    must list nothing, and test/rootfiles.test.mjs checks that the real
+#    image and manifest fetch nothing in those three boots.
+# 2. What must go on working when the site is unreachable after boot:
+#    rc and the ordinary shell tools, the network and auth programs, the
+#    listeners and the services they run, rcpu and rimport, rio's own
+#    pieces.
+#
+# Everything else (compilers, acme, sam's terminal, the games, fonts but
+# rio's, the manual, /lib's databases, /sys/lib, ...) comes when used.
 
-# the directory skeleton and mount points: every top-level directory
-# (bin, boot, dev, env, fd, mnt, n, net, net.alt, proc, root, shr,
-# srv, tmp, ...) and the places programs expect to exist
-+ */
-+ {arm64/bin,arm64/lib,sys/lib,sys/log,lib/font,sys/include,arm64/include}/
+# configuration, read by every boot: users, keys and auth (adm), ndb,
+# namespaces, the cron and cfg skeletons
++ adm/**
++ cfg/**
++ cron/**
++ lib/ndb/**
++ lib/namespace*
++ sys/lib/{newuser,rootstub,rootbind,mimetype}
 
-# rc's own files and every rc script (kill, broke, slay, import, rcpu,
-# rimport, 9fs, hget, cpurc, termrc, ...)
+# rc's own files and every rc script: cpurc, termrc, the services and
+# listeners' scripts, rcpu, rimport, window, kill, 9fs, ...
 + rc/**
 
 # the log files syslog(2) appends to (it never creates them: without
 # them messages go to the console)
 + sys/log/*
 
-# configuration
-+ adm/**
-+ cfg/**
-+ cron/**
-+ lib/ndb/**
-+ lib/namespace*
-+ lib/keyboard
-+ lib/font/bit/{vga,lucm}/**
-+ sys/lib/{newuser,rootstub,rootbind,mimetype}
-+ sys/lib/{plumb,tls,sysconfig}/**
-+ sys/lib/kbmap/us
-
-# skeletons: user glenda, the mail directories
+# user glenda, the mail directories
 + usr/glenda/**
-+ mail/**/
 + mail/box/glenda/mbox
 
-# init (bootrc execs /$cputype/init), shell and core file utilities,
-# editors, archives, processes
+# 1. what the three boots open (tools/rootuse.mjs): init, the shell, the
+# tools cpurc, termrc and the profile run, ip and ndb, the auth server,
+# the listeners, the root's exportfs over tlssrv, rio and its startup
 + arm64/init
-+ arm64/bin/{rc,cat,cp,mv,rm,ls,mkdir,echo,date,sleep,test,pwd,bind,mount,unmount,ns}
-+ arm64/bin/{cmp,diff,du,wc,sort,uniq,tail,tr,tee,touch,xargs,basename,cleanname,chmod,chgrp}
-+ arm64/bin/{file,mtime,read,seq,time,dd,xd,sum,md5sum,sha1sum,crc32,strings,split,join,comm,fmt,p,hoc,ascii,seconds,lock,syscall}
-+ arm64/bin/{grep,sed,awk,ed,sam,tar,gzip,gunzip,ps}
++ arm64/bin/{rc,awk,basename,bind,cat,echo,grep,ls,mntgen,mount,ps,rm,sed,syscall,test,wc}
++ arm64/bin/{exportfs,ramfs,tlssrv}
++ arm64/bin/auth/{authsrv,keyfs}
++ arm64/bin/aux/{listen,timesync}
++ arm64/bin/ip/{dhcpd,ipconfig}
++ arm64/bin/ndb/{cs,dns,query}
++ arm64/bin/{rio,stats,plumber,webcookies,webfs}
++ sys/lib/plumb/**
++ lib/font/bit/vga/**
 
-# 9P, remote access, the web client behind hget
-+ arm64/bin/{srv,srvfs,exportfs,ramfs,mntgen,tlsclient,tlssrv,con,aan,telnet,webfs,urlencode,passwd,netkey}
+# 2. the ordinary shell tools: files, text, processes, archives, ed
++ arm64/bin/{cp,mv,mkdir,date,sleep,pwd,unmount,ns,cmp,diff,du,sort,uniq,tail,tr,tee,touch,xargs}
++ arm64/bin/{cleanname,chmod,chgrp,file,mtime,read,seq,time,dd,xd,sum,md5sum,sha1sum,strings}
++ arm64/bin/{fmt,p,hoc,seconds,ed,tar,gzip,gunzip}
 
-# auth (factotum, the auth server, key tools), ip (ipconfig, dhcpd, ...),
-# ndb (cs, dns), the listeners and the aux pieces scripts call
-+ arm64/bin/auth/**
-- arm64/bin/auth/{acmed,asaudit,asn12rsa,asn1dump,box,fgui,httpauth,pemdecode,pemencode,rsa2asn1,rsa2csr,rsa2jwk,rsa2x509,rsafill,ssh2rsa,uniq,x5092pub}
-+ arm64/bin/ip/{ipconfig,dhcpd,dhcpclient,dhcpleases,linklocal,ping,traceroute,rexexec,telnetd,tftpd,udpecho,hogports}
-+ arm64/bin/ndb/**
-- arm64/bin/ndb/{dnsdebug,dnsgetip}
-+ arm64/bin/aux/{listen,listen1,getflags,usage,stub,9pcon,timesync,rdwr,write,data2s,lines,acpi}
+# 2. 9P and remote access: rcpu's and rimport's client side (tlsclient,
+# aan), srv, srvfs, con
++ arm64/bin/{srv,srvfs,tlsclient,con,aan}
 
-# a terminal with a screen (glenda's profile starts rio when there is
-# one): rio and what its startup runs (riostart's stats and window, the
-# profile's webcookies and plumber), fonts for rio, acme and sam, and a
-# modest set of graphical programs
-+ arm64/bin/{rio,stats,plumber,plumb,webcookies,winwatch}
-+ arm64/bin/{acme,aux/samterm,clock,colors,lens,paint,page,png,jpg,gif,topng,vt}
-+ arm64/bin/games/{catclock,mines,sudoku,life}
-+ lib/font/bit/{lucidasans,pelm}/**
+# 2. auth: factotum and the auth server's and the keys' tools
++ arm64/bin/auth/{factotum,changeuser,convkeys,wrkey,readnvram,newns,none,login,as,status,enable,disable}
+
+# 2. ip and ndb: ping, the resolver's tools
++ arm64/bin/ip/ping
++ arm64/bin/ndb/{csquery,dnsquery,ipquery,mkhash}
+
+# 2. the listeners (the services they run are rc/bin/service*: rcpu, the
+# root over tlssrv, authsrv) and the aux pieces rc scripts call
++ arm64/bin/aux/{listen1,getflags,usage,stub,write}
+
+# 2. rio's own pieces beyond its startup: plumb, winwatch
++ arm64/bin/{plumb,winwatch}

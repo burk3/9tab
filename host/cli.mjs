@@ -7,6 +7,8 @@
 //	node host/cli.mjs --hub http://host:port --grid id --key joinkey --role first|cpu|term [--name sysname] [--root image] [--state dir] [--no-jit]
 //
 // --root serves the image's tree over 9P behind #Z (host/rootimage.mjs)
+// with the files of its manifest (root.files.txt beside root.tar.gz),
+// read from rootfiles/ beside it on first use (host/rootdisk.mjs),
 // and boots the stock way onto it: nobootprompt=host, user=glenda,
 // service=terminal unless --service says cpu.  A cpu server gets an
 // nvram (#Z/nvram, nvram=#Z/nvram) whose key derives from --key, or from
@@ -38,6 +40,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { boot } from "./kernel.mjs";
 import { loadRootImage, machineNvram, bootConf, checkBootConf } from "./rootimage.mjs";
+import { diskFiles } from "./rootdisk.mjs";
+import { manifestName } from "./rootfiles.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const QUIT = 0x1d; // Ctrl-]
@@ -109,7 +113,9 @@ const toConsole = (b) => process.stdout.write(tty ? tocrlf(b) : b);
 const lines = [];
 if (rootPath !== null) {
 	try {
-		const img = await loadRootImage(new Uint8Array(fs.readFileSync(rootPath)));
+		const files = diskFiles(rootPath);
+		if (!files) process.stderr.write(`cli: no ${manifestName(path.basename(rootPath))} beside ${rootPath}: only the image's files are here\n`);
+		const img = await loadRootImage(new Uint8Array(fs.readFileSync(rootPath)), { files: files ?? undefined });
 		rootfs = img.fs;
 		if (statePath !== null) {
 			const { openState } = await import("./rootstate.mjs");
@@ -268,10 +274,12 @@ async function gridNode() {
 				log: (l) => process.stderr.write(`cli: ${l}\n`),
 			});
 		process.stderr.write(`cli: ${kernel.jit === false ? "interpreter" : "JIT"} kernel\n`);
+		const image = rootPath ?? path.join(ROOT, "build", "root.tar.gz");
 		node = await runNode({
 			wasm: kernel.wasm, jit: kernel.jit, interpreter: async () => readKernel(kernelPath(false)),
 			role, name, grid: gridOpts.grid, key, port, state: store,
-			root: role === "first" ? new Uint8Array(fs.readFileSync(rootPath ?? path.join(ROOT, "build", "root.tar.gz"))) : undefined,
+			root: role === "first" ? new Uint8Array(fs.readFileSync(image)) : undefined,
+			rootFiles: role === "first" ? diskFiles(image) ?? { missing: `there is no ${manifestName(path.basename(image))} beside ${image}` } : undefined,
 			device: { platform: "Node" },
 			onConsole: (b) => process.stdout.write(tty ? tocrlf(b) : b),
 			onState: (s, why) => { if (s === "rebooting") process.stderr.write(why === "host" ? "\ncli: booting again\n" : "\ncli: kernel reboot\n"); },
