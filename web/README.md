@@ -8,7 +8,7 @@ requests outside the page's own origin.
 | --- | --- |
 | `index.html` | The front door. Without a grid in the fragment: what 9tab is, "Start a grid", which makes a grid id and join key and turns the tab into the grid's first node, and the grids saved in this browser (name, grid id prefix, when last used, saved size) with Resume and Delete (which asks first, and is refused while the grid runs in a tab). With a grid: the node view. |
 | `join.html` | What the QR code opens (`/join` on the hub server). Checks the browser, picks a node name and becomes a node at once. |
-| `app.mjs` | Both pages: front door, node view (console, status line, grid panel, join panel), tab behaviour. |
+| `app.mjs` | Both pages: front door, node view (console, status line, grid panel, join panel), tab behaviour. The join panel offers `JOIN_KINDS` (`host/gridconf.mjs`): terminal, console terminal (`role=term&screen=0`) and cpu server, with a line on the chosen one; its link, QR code, Copy and "Open another node in a new tab" all follow the choice. |
 | `console.mjs` | The console: a dumb UTF-8 line console with bounded scrollback. On a terminal with a screen it is the kernel log, behind the `log` toggle. |
 | `screen.mjs` | A terminal's screen: the canvas (sized to its box at boot, Plan 9 pixels a whole number of device pixels, `fitScreen`), the Plan 9 cursor as its CSS cursor, and input: mouse buttons 1-3 and the wheel (4, 5), keys through `KeyMapper` (`host/screen.mjs`: a key that types a character sends that character as text, other keys their scancode after Shift, Ctrl and Alt are put in step; all keys scancodes with `keys=raw`), text from a hidden textarea (a phone's keyboard, pastes); touch: tap is button 1, drag is a button 1 drag, long press is button 3. |
 | `clip.mjs` | The node's snarf (`/dev/snarf`, `#Z/snarf`) and this device's clipboard: the `clipboard` toggle in the bar over the screen or console and its panel (a text box with the node's snarf text; "Give to the node"; "Copy to this device"; "Paste from this device", which turns on reading the device's clipboard). The logic is `ClipSync` in `host/clip.mjs`; see "Copy and paste" below. |
@@ -39,6 +39,7 @@ saved in its IndexedDB, below):
   written back into the fragment when absent, so a reload keeps it.
 - `screen=0`: a terminal stays a text console. Without it a `term` node
   gets a screen and runs rio; `first` and `cpu` nodes never have one.
+  The join panel's `console terminal` link carries it.
 - `keys=raw`: on a screen, every key goes as its scancode, characters too
   (kbdfs's US layout, whatever the browser's layout; key presses for
   programs that read `/dev/kbd`). Without it a key that types a character

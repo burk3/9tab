@@ -171,7 +171,8 @@ something it states, change the statement in the same piece of work.
 - **Who gets a screen**: in the browser a `term` node gets one (a canvas,
   `web/screen.mjs`; see "Screen" under "Host interface") and boots into
   rio, unless the page fragment says `screen=0` (`wantsScreen` in
-  `host/gridconf.mjs`); the first node and `cpu` nodes never have one,
+  `host/gridconf.mjs`; the join panel's `console terminal` link says
+  so); the first node and `cpu` nodes never have one,
   nor does a node under the Node CLI. The page shows the screen, with the
   kernel's uart text as a log behind a toggle; a tap is button 1, a long
   press button 3, and a button brings up a phone's keyboard. Keys
@@ -323,7 +324,13 @@ something it states, change the statement in the same piece of work.
 - **Joining** is opening the join URL, which the grid page's QR code
   encodes: `<origin>/join#grid=<id>&key=<secret>&role=<cpu|term>`
   (`&screen=0`: a terminal without a screen; `&keys=raw`: every key a
-  scancode; `&direct=0`: every frame through the hub).
+  scancode; `&direct=0`: every frame through the hub). The join panel
+  offers three kinds (`JOIN_KINDS` in `host/gridconf.mjs`, each with a
+  line saying what it is): `terminal` (the default, `role=term`),
+  `console terminal` (`role=term&screen=0`) and `cpu server`
+  (`role=cpu`); `joinUrl` adds `screen=0` only to a terminal's link.
+  A console terminal is a terminal everywhere else (its hello, its
+  `/lib/ndb/grid` entry).
   Everything after `#` stays in the browser; the key leaves the node only
   as dp9ik inside 9front's protocols.
 - **The hub server** is deliberately dumb: it serves the static site

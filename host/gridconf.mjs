@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 /**
  * Grid parameters shared by the node pages (web/) and the Node CLI: grid
- * ids and join keys, the URL fragment that carries them, the join URL,
- * default node names, the device summary a node announces, and the boot
- * configuration a node's kernel gets.
+ * ids and join keys, the URL fragment that carries them, the join URL and
+ * the kinds of node it can ask for, default node names, the device
+ * summary a node announces, and the boot configuration a node's kernel
+ * gets.
  *
  * Fragment (`#` part of a node or join URL, never the path or query):
  *   grid=<id>    grid id, base64url, >= 22 characters (128 random bits)
@@ -33,6 +34,28 @@
 export const ROLES = Object.freeze(['first', 'cpu', 'term']);
 /** Roles a join URL can ask for (there is one first node per grid). */
 export const JOIN_ROLES = Object.freeze(['cpu', 'term']);
+/**
+ * @typedef {object} JoinKind  a kind of node the join panel offers
+ * @property {string} id      the kind's name (the panel's radio value)
+ * @property {string} label   what the panel calls it
+ * @property {'cpu'|'term'} role  the node's role (a console terminal is a terminal)
+ * @property {boolean} screen  whether the node gets a screen (false for a
+ *   terminal: its join link says `screen=0`)
+ * @property {string} about   one sentence on what it is
+ */
+/**
+ * The kinds of node a join link can make, in the join panel's order, the
+ * default first.
+ * @type {readonly JoinKind[]}
+ */
+export const JOIN_KINDS = Object.freeze([
+	Object.freeze({ id: 'term', label: 'terminal', role: /** @type {const} */ ('term'), screen: true,
+		about: 'A screen running rio; wants a three-button mouse.' }),
+	Object.freeze({ id: 'console', label: 'console terminal', role: /** @type {const} */ ('term'), screen: false,
+		about: 'A text console with a prompt and no rio; good on a phone.' }),
+	Object.freeze({ id: 'cpu', label: 'cpu server', role: /** @type {const} */ ('cpu'), screen: false,
+		about: 'No screen of its own; the other nodes run programs on it.' }),
+]);
 /** Random bytes in a grid id and in a join key. */
 export const ID_BYTES = 16;
 
@@ -170,12 +193,14 @@ export function toFragment(p) {
 }
 
 /**
- * The join URL for more nodes: `<base>join#grid=…&key=…&role=…`.
+ * The join URL for more nodes: `<base>join#grid=…&key=…&role=…`, then
+ * `&screen=0` for a terminal when `p.screen` is false (a console
+ * terminal; a cpu server never has a screen, so its link never says so).
  * `origin` is an origin (`http://10.0.0.5:8080`) or a base URL ending in
  * `/`; `page` is the join page relative to it (`join` on the hub server,
  * `join.html` on a plain static server).
  * @param {string} origin
- * @param {{ grid: string, key: string, role: string }} p
+ * @param {{ grid: string, key: string, role: string, screen?: boolean }} p
  * @param {string} [page]
  */
 export function joinUrl(origin, p, page = 'join') {
@@ -186,7 +211,8 @@ export function joinUrl(origin, p, page = 'join') {
 	const u = new URL(page, base);
 	u.search = '';
 	u.hash = '';
-	return u.href + '#' + toFragment({ grid: p.grid, key: p.key, role: p.role });
+	const screen = p.role === 'term' && p.screen === false ? false : undefined;
+	return u.href + '#' + toFragment({ grid: p.grid, key: p.key, role: p.role, screen });
 }
 
 /**

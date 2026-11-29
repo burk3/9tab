@@ -12,7 +12,7 @@
  */
 
 import {
-	newGrid, parseFragment, toFragment, joinUrl, defaultName, describeDevice, deviceSummary, nodeConf, JOIN_ROLES, wantsScreen,
+	newGrid, parseFragment, toFragment, joinUrl, defaultName, describeDevice, deviceSummary, nodeConf, JOIN_ROLES, JOIN_KINDS, wantsScreen,
 } from '../host/gridconf.mjs';
 import { screenView } from './screen.mjs';
 import { encodeQR, qrToSvg } from '../host/qr.mjs';
@@ -482,21 +482,23 @@ function nodeView(p, hub, fresh, scr, clip, onExport) {
 	const notice = h('div', { class: 'notice', hidden: true });
 
 	// join panel
-	let joinRole = 'term';
+	let joinKind = JOIN_KINDS[0];
 	const base = hub ? location.origin : new URL('./', location.href).href;
 	const joinPage = hub ? 'join' : 'join.html';
 	const qr = h('div', { class: 'qr', role: 'img' });
 	const urlBox = /** @type {HTMLInputElement} */ (h('input', { class: 'url', type: 'text', readonly: true, 'aria-label': 'Join link', spellcheck: 'false' }));
 	const copied = h('span', { class: 'copied', 'aria-live': 'polite' });
-	const roleRadios = h('fieldset', { class: 'roles' }, h('legend', {}, 'The new node is a'),
-		...JOIN_ROLES.map((r) => h('label', {},
-			h('input', { type: 'radio', name: 'joinrole', value: r, checked: r === joinRole, onchange: () => { joinRole = r; renderJoin(); } }),
-			' ', ROLE_LABEL[r])));
+	const kindAbout = h('p', { class: 'kindabout', id: 'joinkind-about' });
+	const roleRadios = h('fieldset', { class: 'roles', 'aria-describedby': 'joinkind-about' }, h('legend', {}, 'The new node is a'),
+		...JOIN_KINDS.map((k) => h('label', {},
+			h('input', { type: 'radio', name: 'joinrole', value: k.id, checked: k === joinKind, onchange: () => { joinKind = k; renderJoin(); } }),
+			' ', k.label)));
 	const reach = h('p', { class: 'fine' });
 	const joinPanel = h('details', { class: 'panel join', open: p.role === 'first' || undefined },
 		h('summary', {}, h('span', { class: 'ptitle' }, 'join'), h('span', { class: 'pnote' }, 'add a node')),
 		h('div', { class: 'pbody' },
 			roleRadios,
+			kindAbout,
 			qr,
 			h('div', { class: 'urlrow' }, urlBox,
 				h('button', { type: 'button', onclick: copy }, 'Copy')),
@@ -505,13 +507,14 @@ function nodeView(p, hub, fresh, scr, clip, onExport) {
 				'Open another node in a new tab'),
 			reach));
 	function link() {
-		return joinUrl(base, { grid: p.grid, key: p.key, role: joinRole }, joinPage);
+		return joinUrl(base, { grid: p.grid, key: p.key, role: joinKind.role, screen: joinKind.screen }, joinPage);
 	}
 	function renderJoin() {
 		const u = link();
 		urlBox.value = u;
 		qr.innerHTML = qrToSvg(encodeQR(u, { ecl: 'M' }), { border: 4 });
-		qr.setAttribute('aria-label', `QR code of the join link for a ${ROLE_LABEL[joinRole]}`);
+		kindAbout.textContent = joinKind.about;
+		qr.setAttribute('aria-label', `QR code of the join link for a ${joinKind.label}`);
 		if (!hub) reach.textContent = 'There is no hub server behind this page, so only tabs of this browser can join (over BroadcastChannel). '
 			+ 'Run node server/hub.mjs to let other devices in.';
 		else if (/^(localhost|127\.|\[::1\])/.test(location.host))

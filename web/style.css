@@ -309,10 +309,11 @@ textarea.kbdtext {
 .pnote { color: var(--dim); font-size: .85rem; margin-left: auto; }
 .pbody { padding: .75rem; }
 
-.roles { border: 0; padding: 0; margin: 0 0 .75rem; display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; }
+.roles { border: 0; padding: 0; margin: 0 0 .25rem; display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; }
 .roles legend { padding: 0; margin-bottom: .25rem; color: var(--dim); font-size: .875rem; width: 100%; }
 .roles label { display: inline-flex; align-items: center; gap: .3rem; min-height: 2rem; cursor: pointer; }
 .roles input { accent-color: var(--rule); width: 1.05rem; height: 1.05rem; margin: 0; }
+.kindabout { margin: 0 0 .75rem; color: var(--dim); font-size: .875rem; }
 
 .qr {
 	width: min(100%, 15rem);

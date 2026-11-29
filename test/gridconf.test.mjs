@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 
 import {
 	newGrid, parseFragment, toFragment, joinUrl, defaultName, describeDevice, deviceSummary, nodeConf, cleanConf, wantsScreen,
-	base64url, GRID_ID_RE, KEY_RE,
+	JOIN_KINDS, JOIN_ROLES, base64url, GRID_ID_RE, KEY_RE,
 } from '../host/gridconf.mjs';
 import { GRID_RE } from '../host/ether.mjs';
 
@@ -104,6 +104,47 @@ test('joinUrl: hub and static layouts; key only after #', () => {
 	const f = parseFragment(new URL(u).hash);
 	assert.equal(f.ok, true);
 	assert.equal(f.role, 'cpu');
+});
+
+test('joinUrl: screen=0 only on a terminal link', () => {
+	const term = new URL(joinUrl('http://h:1', { grid: G, key: K, role: 'term', screen: false }));
+	assert.equal(term.pathname, '/join');
+	assert.equal(term.search, '');
+	assert.ok(term.hash.endsWith('&role=term&screen=0'), 'console terminal link ends in role=term&screen=0');
+	assert.ok(!term.pathname.includes(K) && !term.search.includes(K));
+	for (const screen of [true, undefined]) {
+		const u = joinUrl('http://h:1', { grid: G, key: K, role: 'term', screen });
+		assert.ok(!u.includes('screen='), 'a terminal with a screen says nothing about it');
+	}
+	for (const screen of [false, true, undefined]) {
+		const u = joinUrl('http://h:1', { grid: G, key: K, role: 'cpu', screen });
+		assert.ok(!u.includes('screen='), 'a cpu link never carries screen=');
+		assert.ok(u.endsWith('&role=cpu'));
+	}
+});
+
+test('JOIN_KINDS: three kinds, each a join role, round trip through the fragment', () => {
+	assert.deepEqual(JOIN_KINDS.map((k) => k.id), ['term', 'console', 'cpu']);
+	assert.equal(new Set(JOIN_KINDS.map((k) => k.label)).size, JOIN_KINDS.length);
+	assert.ok(Object.isFrozen(JOIN_KINDS) && JOIN_KINDS.every((k) => Object.isFrozen(k)));
+	const want = { term: { role: 'term', screen: true }, console: { role: 'term', screen: false }, cpu: { role: 'cpu', screen: false } };
+	for (const k of JOIN_KINDS) {
+		assert.ok(JOIN_ROLES.includes(k.role), `${k.id}: a join role`);
+		assert.ok(typeof k.label === 'string' && k.label && typeof k.about === 'string' && k.about, `${k.id}: label and about`);
+		const f = parseFragment(new URL(joinUrl('http://h:1', { grid: G, key: K, role: k.role, screen: k.screen })).hash);
+		assert.equal(f.ok, true, `${k.id}: fragment ok`);
+		assert.deepEqual(f.errors, []);
+		assert.equal(f.role, want[k.id].role, `${k.id}: role`);
+		assert.equal(wantsScreen({ role: /** @type {string} */ (f.role), screen: f.screen }), want[k.id].screen, `${k.id}: wantsScreen`);
+	}
+	const consoleKind = JOIN_KINDS.find((k) => k.id === 'console');
+	const f = parseFragment(new URL(joinUrl('http://h:1', { grid: G, key: K, role: consoleKind.role, screen: consoleKind.screen })).hash);
+	assert.equal(f.screen, false);
+	/* the join page rewrites its fragment with a name: screen=0 survives */
+	const again = parseFragment(toFragment({ grid: f.grid, key: f.key, role: f.role, name: 'term-0001', conf: f.conf, jit: f.jit, screen: f.screen, rawKeys: f.rawKeys, direct: f.direct }));
+	assert.equal(again.screen, false);
+	assert.equal(again.role, 'term');
+	assert.equal(again.name, 'term-0001');
 });
 
 test('defaultName', () => {
