@@ -8,8 +8,11 @@ virtual ethernet and form a grid (auth/fs server, cpu servers, terminals)
 using 9front's own IP stack, 9P, factotum and rcpu.
 
 `reference/` (gitignored, read-only, never edit) holds the two upstreams:
-`reference/9front` (source tree, no binaries) and `reference/unkernel`
-(read its `AGENTS.md`, `.agents/kernel.md`, `.agents/kwemu.md`,
+`reference/9front` (a copy of 9front's source tree, no binaries; 9front's
+repository is `gits://git.9front.org/plan9front/9front`, and the copy
+records no revision) and `reference/unkernel`
+(<https://github.com/pithings/unkernel>, at the commit `emu/CHANGES.md`
+names; read its `AGENTS.md`, `.agents/kernel.md`, `.agents/kwemu.md`,
 `include/kw_emu.h` before touching the emulator boundary).
 
 This file is the contract between everyone working here. If you change

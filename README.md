@@ -68,7 +68,10 @@ dialect changes made to 9front's C. `web/README.md` covers the page,
 
 ## Licences
 
-The 9front-derived code and 9tab's own code are MIT; `emu/` (kwemu, from
-the unkernel project) is GPL-2.0-or-later, so the built kernel modules are
-GPL-2.0-or-later. See `LICENSE` and `LICENSES/`. 9tab is not affiliated
+The 9front-derived code and 9tab's own code are MIT, as are the few files
+from unkernel, Project Nayuki's QR code library and wasi-libc that keep
+their authors' notices; `emu/` (kwemu, from the unkernel project,
+<https://github.com/pithings/unkernel>) is GPL-2.0-or-later, so the built
+kernel modules are GPL-2.0-or-later. `LICENSE` says which licence covers
+each directory and file; the texts are in `LICENSES/`. 9tab is not affiliated
 with or endorsed by 9front.

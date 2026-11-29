@@ -1,8 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 # emu/: kwemu from unkernel, and what 9tab changed
 
-Upstream: `reference/unkernel` at bc6e5ba6a06f6fd729a240d8774ec84c8e8dca66
-(2026-11-27). kwemu is GPL-2.0-or-later (`LICENSE`, unkernel's).
+Upstream: unkernel, <https://github.com/pithings/unkernel>, at commit
+bc6e5ba6a06f6fd729a240d8774ec84c8e8dca66 (2026-11-27; checked out here as
+`reference/unkernel`). kwemu is GPL-2.0-or-later (`LICENSE`, unkernel's).
 
 ## Copied unchanged unless listed below
 

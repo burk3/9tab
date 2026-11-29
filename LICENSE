@@ -1,26 +1,67 @@
-9tab is made of two kinds of code under two licences. Each source file
-says which in its SPDX-License-Identifier line; this file says why.
+9tab is made of code under two licences, MIT and GPL-2.0-or-later. This
+file says which licence covers each part of the repository and why. Where
+a file has its own SPDX-License-Identifier line or licence notice, that
+line or notice decides for the file; every other file is covered by the
+entry for its directory below.
 
 MIT (full text: LICENSES/MIT.txt)
 
-  - Code derived from 9front: the forked kernel, libraries and headers
-    under sys/, and the programs built from them. 9front's notice, with
+  - Code derived from 9front: the forked kernel, libraries, headers and
+    programs under sys/ (all of sys/ except sys/src/9/wasm/ and the
+    9tab programs below), at their 9front paths. 9front's notice, with
     its copyright lines, is LICENSES/MIT.txt, taken from 9front's
     /lib/legal/mit. 9tab's changes to these files are under the same
-    licence.
-  - 9tab's own code: host/, web/, server/, tools/, test/, wasm/,
-    sys/src/9/wasm/, root/, site/.
+    licence. They were forked from 9front's source tree, whose
+    repository is gits://git.9front.org/plan9front/9front (the URL
+    9front's own sysupdate pulls from); the copy they were taken from
+    does not record its revision.
+  - 9tab's own code: host/, web/, server/, cf/, tools/, test/, wasm/,
+    site/, sys/src/9/wasm/, the programs sys/src/cmd/grid/ and
+    sys/src/cmd/mandel/, the boot method script sys/src/9/boot/host.rc,
+    the kernel configuration sys/src/9/wasm/9tab, and the files of root/
+    (but for the binaries below), with the repository's documentation
+    (README.md, AGENTS.md and the other .md files) and its configuration
+    files (.gitignore, .gitattributes).
     Copyright (c) 2026 the 9tab authors, under the terms of
     LICENSES/MIT.txt.
+  - The arm64 binaries in root/arm64/bin/ and test/guest/bin/ and
+    sys/src/9/wasm/boot are built with 9front's compilers and linked
+    with 9front's libraries: root/arm64/bin/_aux/kbdfs from the forked
+    9front kbdfs (sys/src/cmd/_aux/kbdfs/), sys/src/9/wasm/boot from
+    9front's boot.c (sys/src/9/boot/boot.c), and root/arm64/bin/grid,
+    root/arm64/bin/mandel and test/guest/bin/* from 9tab's own sources
+    (test/guest/*.c; the *.9front files there are their outputs on
+    9front). Each is under MIT with the notices of LICENSES/MIT.txt.
+
+  Code from other MIT projects, each file carrying its upstream's
+  copyright line and permission notice:
+
+  - host/jit.mjs (ported from unkernel's js/core/jit.ts) and
+    emu/test/a64-test.mjs (unkernel's, as it is): MIT, Copyright (c)
+    2026 Pooya Parsa, from the unkernel project
+    (https://github.com/pithings/unkernel). unkernel's MIT licence, with
+    its copyright line, is LICENSES/MIT-unkernel.txt, a copy of
+    unkernel's LICENSE-MIT.
+  - host/qr.mjs: derived from Project Nayuki's QR Code generator
+    library (https://www.nayuki.io/page/qr-code-generator-library,
+    https://github.com/nayuki/QR-Code-generator), Copyright (c) Project
+    Nayuki, MIT; test/helpers/qrdecode.mjs shares some of its code. Both
+    files carry Nayuki's notice.
+  - wasm/rt/sjlj.c and test/emu/sjlj.c: adapted from wasi-libc's
+    libc-top-half/musl/src/setjmp/wasm32/rt.c
+    (https://github.com/WebAssembly/wasi-libc), which wasi-libc offers
+    under Apache-2.0 WITH LLVM-exception, Apache-2.0 or MIT; used here
+    under MIT. Both files carry wasi-libc's MIT notice.
 
 GPL-2.0-or-later (full text: LICENSES/GPL-2.0-or-later.txt)
 
   - emu/: kwemu, the aarch64 CPU emulator and its JIT, taken from the
-    unkernel project. Copyright the unkernel authors (see the file
+    unkernel project (https://github.com/pithings/unkernel; the commit
+    is in emu/CHANGES.md). Copyright the unkernel authors (see the file
     headers), with 9tab's changes listed in emu/CHANGES.md, under the
     GNU General Public License, version 2 or (at your option) any later
     version. One file there, emu/test/a64-test.mjs, is MIT, as its
-    header says.
+    header says (above).
 
 The built kernel modules
 

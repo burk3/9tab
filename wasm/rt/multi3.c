@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: MIT */
-/* compiler-rt's 128-bit multiply (overflow checks on uvlong in libc). */
+/*
+ * __multi3, the 128-bit multiply clang calls (overflow checks on uvlong
+ * in libc), in place of compiler-rt's: schoolbook on 32-bit halves.
+ */
 typedef unsigned long long u64;
 typedef __int128 ti;
 typedef unsigned __int128 tu;

@@ -5,6 +5,31 @@
  * and version information, unmasks, reads codewords in placement order,
  * de-interleaves, checks every Reed-Solomon block has all-zero syndromes,
  * and decodes the byte-mode payload. Throws on any inconsistency.
+ *
+ * Its tables are transcribed from ISO 18004, but its format-information
+ * positions and its pad-codeword check are written as host/qr.mjs writes
+ * them, which follows Project Nayuki's QR Code generator library
+ * (https://github.com/nayuki/QR-Code-generator), so it carries that
+ * library's notice:
+ *
+ * Copyright (c) Project Nayuki. (MIT License)
+ * https://www.nayuki.io/page/qr-code-generator-library
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of
+ * this software and associated documentation files (the "Software"), to deal in
+ * the Software without restriction, including without limitation the rights to
+ * use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+ * the Software, and to permit persons to whom the Software is furnished to do so,
+ * subject to the following conditions:
+ * - The above copyright notice and this permission notice shall be included in
+ *   all copies or substantial portions of the Software.
+ * - The Software is provided "as is", without warranty of any kind, express or
+ *   implied, including but not limited to the warranties of merchantability,
+ *   fitness for a particular purpose and noninfringement. In no event shall the
+ *   authors or copyright holders be liable for any claim, damages or other
+ *   liability, whether in an action of contract, tort or otherwise, arising from,
+ *   out of or in connection with the Software or the use or other dealings in the
+ *   Software.
  */
 
 /** Alignment centres per version, transcribed from the ISO 18004 table (Annex E), v1..v20. */

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 # The base root image: which files of the system root (the 9front arm64
 # seed tar with the overlay root/ applied, tools/rootsrc.mjs) are in the
 # image a first node downloads up front (tools/mkseedroot.mjs).  Every
