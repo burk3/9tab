@@ -16,9 +16,13 @@
  *                          sends {"t":"hello",mac,name,role,device,boot} (and
  *                          {"t":"bye"} before leaving); the hub sends every
  *                          node {"t":"peers","peers":[{id,mac,name,role,boot,
- *                          device,since}]} whenever the list changes. The
+ *                          device,since}]} whenever the list changes, and
+ *                          answers {"t":"ping"} with {"t":"pong"}. The
  *                          hub pings every 5 s and drops a socket silent
- *                          for 15 s.
+ *                          for 15 s. A connection over the limits (a full
+ *                          grid, too many from one address) is accepted
+ *                          and closed at once with a code and a reason
+ *                          (server/switch.mjs CLOSE).
  *   GET /api/grid/<grid>   {"grid":<id>,"peers":[...]} (the same list).
  *   GET /join              web/join.html (404 until that page exists).
  *   GET /host/..., /build/..., /...   files of host/, build/, web/.
@@ -41,12 +45,14 @@
  * first, never prepared at start, and `Cache-Control: public,
  * max-age=31536000, immutable` (a name is its content's hash).
  *
- * The switch learns MACs from frame sources with ageing; a MAC belongs to
- * the first socket of the grid that uses it (as a frame source or in its
- * hello) until that socket closes, and frames from a MAC another socket
- * owns are dropped, so a peer cannot trivially hijack another's address.
- * The hub keeps no state beyond the connected sockets; an empty grid is
- * forgotten after a minute.
+ * Each grid's switch is server/switch.mjs, shared with the Cloudflare hub
+ * (cf/hub/): it learns MACs from frame sources with ageing; a MAC belongs
+ * to the first socket of the grid that uses it (as a frame source or in
+ * its hello) until that socket closes, and frames from a MAC another
+ * socket owns are dropped, so a peer cannot trivially hijack another's
+ * address. This file is the transport: HTTP, RFC 6455, the ping timer,
+ * the per-address limit across grids. The hub keeps no state beyond the
+ * connected sockets; an empty grid is forgotten after a minute.
  *
  * No TLS here: put a reverse proxy or tunnel in front for HTTPS. Plain
  * `http://<lan-ip>:<port>` is enough for the kernel itself (wasm,
@@ -68,8 +74,9 @@ import { join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { networkInterfaces } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { encodeQR, qrToTerminal } from '../host/qr.mjs';
+import { Switch, GRID_RE, CLOSE } from './switch.mjs';
 
-export const GRID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+export { GRID_RE };
 
 /** WHATWG Fetch "bad ports": browsers (and Node's fetch/WebSocket) refuse them. */
 export const BAD_PORTS = new Set([1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
@@ -221,24 +228,6 @@ const versionOf = (st) => `${st.size.toString(16)}-${Math.round(st.mtimeMs * 100
  * @property {() => void} destroy
  */
 
-/** @param {Uint8Array} b @param {number} o */
-const macKey = (b, o) => (b[o] * 256 + b[o + 1]) * 4294967296 + (((b[o + 2] << 24) | (b[o + 3] << 16) | (b[o + 4] << 8) | b[o + 5]) >>> 0);
-/** @param {number} k */
-const macStr = (k) => {
-	const hi = Math.floor(k / 4294967296), lo = k >>> 0;
-	return [hi >> 8, hi & 255, lo >>> 24, (lo >> 16) & 255, (lo >> 8) & 255, lo & 255].map((x) => x.toString(16).padStart(2, '0')).join(':');
-};
-/** @param {string} s */
-const parseMacKey = (s) => {
-	if (typeof s !== 'string' || !/^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/.test(s)) return -1;
-	const b = s.split(':').map((x) => parseInt(x, 16));
-	if (b[0] & 1) return -1;
-	return macKey(b, 0);
-};
-
-/** @param {any} v @param {number} n */
-const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
-
 /**
  * Create a hub (not yet listening).
  * @param {HubOptions} [opts]
@@ -259,111 +248,25 @@ export function createHub(opts = {}) {
 	/** @type {Set<Conn>} */
 	const allConns = new Set();
 	const stats = { upgrades: 0, rejected: 0, protocolErrors: 0, compressions: { gzip: 0, br: 0, brBest: 0 }, encodedBytes: 0 };
-	/* join times are strictly increasing, so the peers list has one stable join order */
-	let lastSince = 0;
-	const nextSince = () => (lastSince = Math.max(o.now(), lastSince + 1));
 
 	/** @param {string} id */
 	function getGrid(id) {
 		let g = grids.get(id);
 		if (!g) {
-			g = {
-				id, conns: /** @type {Set<Conn>} */ (new Set()), owner: new Map(), fdb: new Map(), idleSince: 0,
-				stats: { frames: 0, bytes: 0, unicast: 0, flooded: 0, dropSize: 0, dropSpoof: 0, dropCongested: 0, dropEcho: 0 },
-			};
+			g = new Switch(id, { maxPorts: o.maxSocketsPerGrid, maxControl: o.maxControl, maxMessage: o.maxMessage, maxMacsPerPort: o.maxMacsPerSocket, macAge: o.macAge, now: o.now });
 			grids.set(id, g);
 		}
 		return g;
 	}
 
-	/** @param {any} g */
-	function peersOf(g) {
-		return [...g.conns].map((c) => ({ id: c.id, mac: c.mac, name: c.name, role: c.role, device: c.device, boot: c.boot, since: c.since }))
-			.sort((a, b) => a.since - b.since || (a.id < b.id ? -1 : 1));
-	}
-
-	/** @param {any} g */
-	function publishPeers(g) {
-		const msg = JSON.stringify({ t: 'peers', peers: peersOf(g) });
-		for (const c of g.conns) c.sendText(msg);
-	}
-
-	/** @param {Conn} c @param {Buffer} buf */
-	function onFrame(c, buf) {
-		const g = c.grid, st = g.stats;
-		if (buf.length < 14 || buf.length > 1514) { st.dropSize++; return; }
-		if (buf[6] & 1) { st.dropSpoof++; return; }	/* group address as source */
-		const src = macKey(buf, 6);
-		const own = g.owner.get(src);
-		if (own === undefined) {
-			if (c.macs.size >= o.maxMacsPerSocket) { st.dropSpoof++; return; }
-			g.owner.set(src, c);
-			c.macs.add(src);
-		} else if (own !== c) {
-			st.dropSpoof++;
-			return;
-		}
-		const now = o.now();
-		g.fdb.set(src, { conn: c, seen: now });
-		st.frames++;
-		st.bytes += buf.length;
-		if (!(buf[0] & 1)) {
-			const e = g.fdb.get(macKey(buf, 0));
-			if (e && !e.conn.closed && now - e.seen <= o.macAge) {
-				if (e.conn === c) { st.dropEcho++; return; }
-				st.unicast++;
-				if (!e.conn.sendBinary(buf)) st.dropCongested++;
-				return;
-			}
-		}
-		st.flooded++;
-		for (const d of g.conns) if (d !== c && !d.sendBinary(buf)) st.dropCongested++;
-	}
-
-	/** @param {Conn} c @param {string} text */
-	function onText(c, text) {
-		if (text.length > o.maxControl) return;
-		let m;
-		try { m = JSON.parse(text); } catch { return; }
-		if (!m || typeof m !== 'object') return;
-		const g = c.grid;
-		if (m.t === 'hello') {
-			const before = JSON.stringify([c.mac, c.name, c.role, c.device, c.boot]);
-			const k = parseMacKey(m.mac);
-			if (k >= 0) {
-				const own = g.owner.get(k);
-				if (own === undefined && c.macs.size < o.maxMacsPerSocket) { g.owner.set(k, c); c.macs.add(k); }
-				if (g.owner.get(k) === c) c.mac = macStr(k);
-			}
-			if ('name' in m) c.name = str(m.name, 64);
-			if ('role' in m) c.role = str(m.role, 16);
-			if ('boot' in m) c.boot = str(m.boot, 32);
-			if ('device' in m) {
-				const d = m.device;
-				c.device = d && typeof d === 'object' && !Array.isArray(d) && JSON.stringify(d).length <= 1024 ? d : {};
-			}
-			if (JSON.stringify([c.mac, c.name, c.role, c.device, c.boot]) !== before) publishPeers(g);
-		} else if (m.t === 'bye') {
-			c.close(1000);
-		}
-	}
-
 	/** @param {Conn} c */
 	function onClose(c) {
-		if (c.closed) return;
-		c.closed = true;
-		allConns.delete(c);
+		if (!allConns.delete(c)) return;
 		const g = c.grid;
-		g.conns.delete(c);
-		for (const k of c.macs) {
-			if (g.owner.get(k) === c) g.owner.delete(k);
-			if (g.fdb.get(k)?.conn === c) g.fdb.delete(k);
-		}
+		g.leave(c);
 		const n = (perAddr.get(c.addr) ?? 1) - 1;
 		if (n > 0) perAddr.set(c.addr, n);
 		else perAddr.delete(c.addr);
-		if (g.conns.size === 0) g.idleSince = o.now();
-		else publishPeers(g);
 		o.log(`grid ${g.id}: ${c.id} left (${g.conns.size} left)`);
 	}
 
@@ -379,10 +282,7 @@ export function createHub(opts = {}) {
 	function accept(socket, head, g, addr) {
 		const td = new TextDecoder('utf-8', { fatal: true });
 		/** @type {Conn} */
-		const c = /** @type {any} */ ({
-			id: randomHex(), grid: g, addr, mac: '', name: '', role: '', device: {}, boot: '', since: nextSince(),
-			macs: new Set(), lastSeen: o.now(), closed: false,
-		});
+		const c = /** @type {any} */ ({ grid: g, addr, lastSeen: o.now(), closed: false });
 		let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
 		/** @type {Buffer[]} */
 		let frags = [];
@@ -398,12 +298,13 @@ export function createHub(opts = {}) {
 			socket.write(n ? Buffer.concat([h, payload]) : h);
 		};
 		const destroy = () => { socket.destroy(); onClose(c); };
-		/** @param {number} [code] */
-		const close = (code = 1000) => {
+		/** @param {number} [code] @param {string} [reason] */
+		const close = (code = 1000, reason = '') => {
 			if (closing || c.closed) return;
 			closing = true;
 			try {
-				frame(8, Buffer.from([code >> 8, code & 255]));
+				/* a close frame's payload is at most 125 bytes: the code and up to 123 of the reason */
+				frame(8, Buffer.concat([Buffer.from([code >> 8, code & 255]), Buffer.from(reason).subarray(0, 123)]));
 				socket.end();
 			} catch { /* gone */ }
 			setTimeout(() => socket.destroy(), 1000).unref();
@@ -474,11 +375,11 @@ export function createHub(opts = {}) {
 				const mop = fragOp;
 				fragOp = 0;
 				frags = [];
-				if (mop === 2) onFrame(c, msg);
+				if (mop === 2) g.frame(c, msg);
 				else {
 					let text;
 					try { text = td.decode(msg); } catch { return fail(1007); }
-					onText(c, text);
+					g.text(c, text);
 				}
 			}
 		});
@@ -515,19 +416,27 @@ export function createHub(opts = {}) {
 		if (typeof key !== 'string' || Buffer.from(key, 'base64').length !== 16) return reject(400, 'bad Sec-WebSocket-Key');
 		const addr = req.socket.remoteAddress ?? '?';
 		const g = getGrid(gid);
-		if (g.conns.size >= o.maxSocketsPerGrid) return reject(503, 'grid full');
-		if ((perAddr.get(addr) ?? 0) >= o.maxSocketsPerAddr) return reject(503, 'too many connections from this address');
+		/* a refused connection is accepted and closed at once, so the node can show why (host/ether.mjs onrefused) */
+		const refused = g.admit(addr) ?? ((perAddr.get(addr) ?? 0) >= o.maxSocketsPerAddr
+			? { code: CLOSE.ADDR, reason: `too many connections from this address (${o.maxSocketsPerAddr})` } : null);
 		const acceptKey = createHash('sha1').update(key + WS_GUID).digest('base64');
 		socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
 			`Sec-WebSocket-Accept: ${acceptKey}\r\n\r\n`);
 		/** @type {any} */ (socket).setNoDelay?.(true);
+		if (refused) {
+			stats.rejected++;
+			const reason = Buffer.from(refused.reason).subarray(0, 123);
+			socket.end(Buffer.concat([Buffer.from([0x88, 2 + reason.length, refused.code >> 8, refused.code & 255]), reason]));
+			setTimeout(() => socket.destroy(), 1000).unref();
+			o.log(`grid ${gid}: refused a node from ${addr}: ${refused.reason}`);
+			return;
+		}
 		stats.upgrades++;
 		perAddr.set(addr, (perAddr.get(addr) ?? 0) + 1);
 		const c = accept(socket, head, g, addr);
-		g.conns.add(c);
 		allConns.add(c);
+		g.join(c, addr);
 		o.log(`grid ${gid}: ${c.id} joined from ${addr} (${g.conns.size})`);
-		publishPeers(g);
 	}
 
 	// ---- static files and API ----
@@ -592,7 +501,7 @@ export function createHub(opts = {}) {
 		if (api) {
 			if (!GRID_RE.test(api[1])) return plain(res, 400, 'bad grid id\n', head);
 			const g = grids.get(api[1]);
-			const body = JSON.stringify({ grid: api[1], peers: g ? peersOf(g) : [] });
+			const body = JSON.stringify({ grid: api[1], peers: g ? g.peers() : [] });
 			res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store' });
 			return res.end(head ? undefined : body);
 		}
@@ -916,7 +825,7 @@ export function createHub(opts = {}) {
 		}
 		for (const [id, g] of grids) {
 			if (g.conns.size === 0 && now - g.idleSince >= o.gridIdle) grids.delete(id);
-			else for (const [k, e] of g.fdb) if (now - e.seen > o.macAge) g.fdb.delete(k);
+			else g.age();
 		}
 	};
 
@@ -981,11 +890,6 @@ export function createHub(opts = {}) {
 	};
 }
 
-function randomHex() {
-	const b = new Uint8Array(6);
-	crypto.getRandomValues(b);
-	return Buffer.from(b).toString('hex');
-}
 
 /** @param {string[]} argv */
 async function main(argv) {

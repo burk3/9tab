@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: MIT
+// The public hub, https://grid.9tab.us/ (AGENTS.md "Hosting on Cloudflare").
+// Stage the assets first: node tools/mkcf.mjs (-> build/cf/hub/).
+{
+	"name": "9tab-hub",
+	"main": "worker.mjs",
+	"compatibility_date": "2026-11-20",
+	"routes": [{ "pattern": "grid.9tab.us", "custom_domain": true }],
+	"workers_dev": false,
+	"preview_urls": false,
+	"assets": {
+		"directory": "../../build/cf/hub",
+		// only the two dynamic prefixes run the Worker; every other request is a static asset
+		"run_worker_first": ["/ether/*", "/api/*"],
+		// /join serves join.html, /join/ redirects to /join
+		"html_handling": "auto-trailing-slash",
+		"not_found_handling": "none"
+	},
+	"durable_objects": {
+		"bindings": [{ "name": "GRIDS", "class_name": "GridHub" }]
+	},
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["GridHub"] }],
+	"observability": { "enabled": true }
+}

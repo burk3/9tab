@@ -26,14 +26,15 @@ something it states, change the statement in the same piece of work.
 | `emu/` | kwemu, copied from `reference/unkernel` (`src/`, `include/kw_emu.h`, a trimmed `build.zig`). Keep changes minimal and listed in `emu/CHANGES.md`. |
 | `host/` | The JavaScript runtime: plain ESM `.mjs`, no build step, no dependencies, runs unchanged in Node and browsers. |
 | `web/` | The browser page(s). Static files, no bundler. |
-| `server/` | The hub server (static site + per-grid ethernet switch over WebSocket). Node `.mjs`, no dependencies. |
+| `server/` | The hub server (static site + per-grid ethernet switch over WebSocket). Node `.mjs`, no dependencies. `server/switch.mjs`: one grid's switch without sockets (frames, MAC ownership, the control protocol, the limits), shared by `server/hub.mjs` and the Cloudflare hub. |
+| `cf/` | Cloudflare configuration and code (see "Hosting on Cloudflare"): `cf/hub/` the public hub (`worker.mjs`, the Durable Object `grid.mjs`, `wrangler.jsonc`), `cf/site/wrangler.jsonc` the public site. Plain ESM, no dependencies. |
 | `tools/` | Build and image tools, Node `.mjs` scripts. |
 | `root/` | The root image overlay: files 9tab adds to or replaces in the seed, at their root paths (see "Building and running"). |
 | `test/` | Tests, `node --test`. `test/guest/`: arm64 test programs (C), their binaries in `bin/` (built in the 9front VM by `test/guest/build.mjs`, with each one's output on real 9front as `bin/NAME.9front`). |
 | `site/` | The public site, `https://9tab.us/`: static HTML and one stylesheet, no scripts, no external requests (`index.html`, `faq.html`, `404.html`, `style.css`), uploaded to Cloudflare as the directory is. |
 | `README.md`, `LICENSE`, `LICENSES/` | What the repository's visitor reads first; which parts are under which licence and the licence texts. |
 | `vendor/` | Gitignored: downloaded toolchains, the 9front arm64 userland seed, anything fetched. |
-| `build/` | Gitignored: all build outputs (`build/9tab.wasm`, `build/9tab-jit.wasm`, the base root image `build/root.tar.gz` and `build/root.tar`, its manifest `build/root.files.txt` and the contents it names, `build/rootfiles/<2 hex>/<hash>`, `build/seedfs/`: files extracted from the seed by `tools/seedget.mjs`). |
+| `build/` | Gitignored: all build outputs (`build/9tab.wasm`, `build/9tab-jit.wasm`, the base root image `build/root.tar.gz` and `build/root.tar`, its manifest `build/root.files.txt` and the contents it names, `build/rootfiles/<2 hex>/<hash>`, `build/seedfs/`: files extracted from the seed by `tools/seedget.mjs`, `build/cf/hub/`: the Cloudflare hub's static assets, staged by `tools/mkcf.mjs`). |
 
 ## Architecture decisions (fixed; do not relitigate, raise problems instead)
 
@@ -271,13 +272,18 @@ something it states, change the statement in the same piece of work.
   scancode).
   Everything after `#` stays in the browser; the key leaves the node only
   as dp9ik inside 9front's protocols.
-- **The hub server** (`server/hub.mjs`, Node, no dependencies) is
-  deliberately dumb: it serves the static site (`web/`, `host/`, `build/`)
-  and runs one learning ethernet switch per grid id over WebSocket. It
-  holds no cluster state beyond who is connected. With no hub server (the
-  site on any static host), grids still work between tabs of one browser
-  over `BroadcastChannel`.
-- **Serving files**: every file is `Cache-Control: no-cache` (each use
+- **The hub server** is deliberately dumb: it serves the static site
+  (`web/`, `host/`, `build/`) and runs one learning ethernet switch per
+  grid id over WebSocket. It holds no cluster state beyond who is
+  connected. There are two, with the same URLs and wire protocol, so the
+  page, the worker and `host/cli.mjs --hub` do not know which is behind
+  them: `server/hub.mjs` (Node, no dependencies; development and LAN
+  use) and the public one on Cloudflare (`cf/hub/`, see "Hosting on
+  Cloudflare"). Both switch through `server/switch.mjs`. With no hub
+  server (the site on any static host), grids still work between tabs
+  of one browser over `BroadcastChannel`.
+- **Serving files** (the Node hub; the Cloudflare hub's are under
+  "Hosting on Cloudflare"): every file is `Cache-Control: no-cache` (each use
   revalidates, so a rebuilt kernel is fetched at once) with an `ETag`
   (size and mtime) and `Last-Modified`; `If-None-Match` and
   `If-Modified-Since` give 304. Compressible types (`COMPRESSIBLE` in
@@ -330,7 +336,25 @@ something it states, change the statement in the same piece of work.
   after connecting and whenever those change (`boot`: a random id its
   host draws for each kernel boot, `host/node.mjs`); the hub sends every node
   `{"t":"peers","peers":[{id,mac,name,role,device,boot,since}]}` on every change.
-  The hub pings every 5 s and drops a socket that misses 15 s.
+  Keepalive: the node sends `{"t":"ping"}` (exactly that text) every 10 s
+  and the hub answers `{"t":"pong"}`; a node that hears nothing from the
+  hub for 30 s takes its socket for dead and connects again
+  (`host/ether.mjs`, `PINGMS`, `DEADMS`). The Node hub also pings every
+  5 s (RFC 6455) and drops a socket that misses 15 s; the Cloudflare hub
+  drops one it has not heard from for 40 s (below). Limits, in
+  `server/switch.mjs`: frames 14..1514 bytes (others dropped), a
+  WebSocket message at most 64 KiB (else close 1009), a control message
+  at most 4096 characters (else ignored), hello fields name 64, role 16,
+  boot 32 characters and device a JSON object of at most 1024, 8 MACs a
+  socket, grid ids `GRID_RE` (`[A-Za-z0-9_-]{1,64}`, else HTTP 400), at
+  most 64 sockets a grid on the Node hub (32 on Cloudflare) and 32 from
+  one address across grids on the Node hub. A connection the hub
+  refuses is accepted and closed at once with a code from
+  `server/switch.mjs` `CLOSE` and a reason: 4001 the grid is full, 4002
+  too many from this address, 4003 another site's page (Cloudflare),
+  4004 silent too long (Cloudflare); the port calls `onrefused` and the
+  page's console and the CLI's stderr say `the hub server refused this
+  node: <reason>` (once per reason); the port retries with its backoff.
   `GET /api/grid/<grid>` returns the same peers list as JSON. `/join/`
   redirects to `/join`.
 - **Node pages** behave like good tabs: screen wake lock while visible,
@@ -650,6 +674,75 @@ that closes clunks its fids) go back to lazy, to be fetched again (the
 browser's HTTP cache has them). A manifest file that is written,
 truncated or replaced is the grid's own from then on and is never
 dropped.
+
+## Hosting on Cloudflare
+
+The public hub is `https://grid.9tab.us/` (Worker `9tab-hub`,
+`cf/hub/wrangler.jsonc`), the public site `https://9tab.us/` (Worker
+`9tab-site`, assets only, `cf/site/wrangler.jsonc`: `site/` as it is,
+`not_found_handling: 404-page`). Neither config holds an account id.
+
+- **Static assets.** `node tools/mkcf.mjs` stages the hub's tree in
+  `build/cf/hub/` as the URLs are: `web/*` at `/`, `host/` at `/host/`,
+  and of `build/` the two kernels, `root.tar.gz`, `root.files.txt` and
+  `rootfiles/` (copies, incremental by size and mtime; files no source
+  has any more are removed; it prints the count and size and refuses a
+  file over 25 MiB or more than 100,000 files). `root.tar` is left out
+  (`--tar` stages it): Cloudflare does not compress `application/x-tar`,
+  so `chooseRoot` would take the `.gz` anyway, and without the tar its
+  HEAD is a 404 and the `.gz` is taken. A generated `_headers` gives
+  every asset COOP/COEP/CORP and `nosniff` (as the Node hub),
+  `build/rootfiles/*` `Cache-Control: public, max-age=31536000,
+  immutable`, and the kernels and the root image `X-Decoded-Length`
+  (Cloudflare sends `application/wasm` brotli or gzip without a length,
+  so this is what the page's download progress counts against).
+  Assets are served without running the Worker, `Cache-Control:
+  public, max-age=0, must-revalidate` with an `ETag` (the Node hub's
+  `no-cache` in effect), `/join` from `join.html` and `/join/` and
+  `/join.html` redirected to `/join` (`html_handling:
+  auto-trailing-slash`). Cloudflare ignores Range on assets; nothing in
+  `host/` or `web/` sends one. A path no asset has goes to the Worker,
+  which answers 404. Cloudflare compresses by content type, and
+  `build/rootfiles/` contents have no extension and so no content type:
+  they go uncompressed (216 MiB in all, 84 MiB as brotli; `acme` 491 KiB
+  instead of 203, `/sys/man/1` 681 KiB instead of 281) unless the zone
+  has a compression rule for the path `/build/rootfiles/`.
+- **The Worker** (`cf/hub/worker.mjs`) runs only for `/ether/*` and
+  `/api/*` (`run_worker_first`). It checks the grid id, answers a plain
+  GET of `/ether/<grid>` with 426, refuses an upgrade whose `Origin` is
+  neither the hub's own origin nor absent (the Node CLI sends none) with
+  close code 4003, and hands the request to the grid's Durable Object
+  (`GRIDS.idFromName(<grid>)`, class `GridHub`, SQLite-backed).
+- **The Durable Object** (`cf/hub/grid.mjs`) is one grid's
+  `server/switch.mjs` over the WebSocket Hibernation API
+  (`ctx.acceptWebSocket`). Each socket's attachment is its port's record
+  (`Switch#record`: id, join time, address, hello fields, owned MACs;
+  under 2 KiB, the limit is 16 KiB), written at join and on every change;
+  the constructor rebuilds the switch from `getWebSockets()` and the
+  attachments (`Switch#restore`) after any eviction, telling nobody. No
+  timers or pending promises, so an idle grid hibernates; the runtime
+  answers `{"t":"ping"}` itself (`setWebSocketAutoResponse`) without
+  waking it.
+- **Liveness.** A closed tab or an ended process closes its socket and
+  leaves the peers list at once (`webSocketClose`). A node that
+  vanishes without closing stops pinging: each wake of the object (a
+  message, at most every 5 s; a close; an API request; the alarm) drops
+  the ports with no ping answered and no message for 40 s (close 4004),
+  and while the grid has a port an alarm wakes it every 20 s. So a
+  vanished node stays in the list at most 60 s; the cost is three alarm
+  invocations a minute per grid with nodes, a few milliseconds each. An
+  empty grid sets no alarm and costs nothing.
+
+```sh
+node tools/mkcf.mjs                                            # stage build/cf/hub/ (after build.mjs and mkseedroot.mjs)
+WRANGLER_SEND_METRICS=false npx wrangler@4.169.1 dev --config cf/hub/wrangler.jsonc --port 8890 --local   # the hub, locally
+WRANGLER_SEND_METRICS=false npx wrangler@4.169.1 deploy --config cf/hub/wrangler.jsonc    # the hub (--dry-run to check)
+WRANGLER_SEND_METRICS=false npx wrangler@4.169.1 deploy --config cf/site/wrangler.jsonc   # the site
+```
+
+`WRANGLER_SEND_METRICS=false` keeps wrangler from sending usage
+telemetry; in PowerShell set it with `$env:WRANGLER_SEND_METRICS =
+'false'` first. Wrangler's local state goes to `.wrangler/` (ignored).
 
 ## Building and running
 

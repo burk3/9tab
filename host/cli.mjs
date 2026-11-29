@@ -245,6 +245,7 @@ async function gridNode() {
 			await store.writeMeta({ grid: gridOpts.grid, name, mac: macToString(mac) });
 	}
 	const port = openEther({ transport: "ws", url: gridOpts.hub, grid: gridOpts.grid, mac, hello: { name, role, device: { platform: "Node" } } });
+	port.onrefused = (why) => process.stderr.write(`\ncli: the hub server refused this node: ${why}\n`);
 	const tty = process.stdin.isTTY;
 	const tocrlf = (b) => Buffer.from(Buffer.from(b).toString("latin1").replace(/\r?\n/g, "\r\n"), "latin1");
 	/** @type {any} */

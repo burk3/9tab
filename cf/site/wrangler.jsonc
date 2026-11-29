@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: MIT
+// The public site, https://9tab.us/: site/ as it is, no script (AGENTS.md "Hosting on Cloudflare").
+{
+	"name": "9tab-site",
+	"compatibility_date": "2026-11-20",
+	"routes": [{ "pattern": "9tab.us", "custom_domain": true }],
+	"assets": {
+		"directory": "../../site",
+		"not_found_handling": "404-page"
+	},
+	"observability": { "enabled": true }
+}

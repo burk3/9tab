@@ -271,6 +271,7 @@ async function start(m) {
 			: openEther({ hub: m.grid, mac, hello: m.hello });
 		port.onpeers = postPeers;
 		port.onstate = () => { postNet(); postPeers(); };
+		port.onrefused = (why) => note(`the hub server refused this node: ${why}`);
 		postNet();
 		postPeers();
 	} catch (e) {

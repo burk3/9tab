@@ -303,9 +303,17 @@ test('handshake rejections and connection limits', async (t) => {
 		assert.match(r, /Sec-WebSocket-Version: 13/);
 		const a = await raw(t, pnum, '/ether/lim');
 		const b = await raw(t, pnum, '/ether/lim');
-		await assert.rejects(rawConnect(pnum, '/ether/lim'), /503/);		/* grid full */
+		/* a refused connection is accepted and closed at once with a code and a reason the node can show */
+		const refused = async (path) => {
+			const x = await raw(t, pnum, path);
+			const f = await x.waitFrame((fr) => fr.op === 8);
+			await x.whenClosed;
+			return { code: closeCode(f), reason: f.payload.subarray(2).toString() };
+		};
+		assert.deepEqual(await refused('/ether/lim'), { code: 4001, reason: 'this grid is full (2 nodes)' });
 		const c = await raw(t, pnum, '/ether/other');
-		await assert.rejects(rawConnect(pnum, '/ether/third'), /503/);	/* per address */
+		assert.deepEqual(await refused('/ether/third'), { code: 4002, reason: 'too many connections from this address (3)' });
+		assert.equal(hub.stats.rejected, 6, "four handshakes refused before the upgrade, two after");
 		c.end();
 		await c.whenClosed;
 		await until(() => (hub.grids.get('other')?.conns.size ?? 0) === 0);

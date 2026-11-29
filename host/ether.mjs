@@ -53,7 +53,16 @@
  *   a successful open; the hello is re-sent on every open. `peers` comes
  *   from the hub (and is empty while disconnected). `reconnect()` retries
  *   at once (call it when a page becomes visible again). close() sends
- *   `{"t":"bye"}` first.
+ *   `{"t":"bye"}` first. Keepalive: the port sends PING every PINGMS
+ *   (10 s) and the hub answers PONG (the Cloudflare hub without waking
+ *   its object; a hub drops a port it has not heard from for its
+ *   timeout); a socket that hears nothing at all for DEADMS (30 s) is
+ *   taken for dead (a network that went away closes no socket) and
+ *   replaced, as a closed one is. A connection the hub refuses or ends
+ *   with a close code from 4000 on (server/switch.mjs CLOSE: the grid is
+ *   full, another site's page, silent too long) calls
+ *   `onrefused(reason, code)`, once per reason until a connection
+ *   opens; the port retries as after any close.
  *
  * - **Loop hub** (`createLoopHub()`, or `openEther({ hub: loopHub })`):
  *   in-process ports for tests and several kernels in one thread;
@@ -63,6 +72,11 @@
  * @module ether
  */
 
+/** The WebSocket port's keepalive (server/switch.mjs PING, PONG): sent every PINGMS; a link that hears nothing for DEADMS is dead. */
+export const PING = '{"t":"ping"}';
+export const PONG = '{"t":"pong"}';
+export const PINGMS = 10000;
+export const DEADMS = 30000;
 export const ETHER_MIN = 14;
 export const ETHER_MAX = 1514;
 /** Grid ids accepted by the hub server. */
@@ -98,6 +112,7 @@ export const GRID_RE = /^[A-Za-z0-9_-]{1,64}$/;
  * @property {(hello: Hello) => void} setHello  merge into this node's hello and publish it
  * @property {() => void} reconnect  WebSocket: retry now; others: no-op
  * @property {() => void} unref  let Node exit while the port is open (no-op in browsers)
+ * @property {((reason: string, code: number) => void) | null} [onrefused]  WebSocket: the hub refused or ended the connection
  *
  * @typedef {object} LoopHub
  * @property {(opts?: { mac?: Uint8Array, hello?: Hello }) => EtherPort} open
@@ -367,10 +382,11 @@ function openBc(hub, opts) {
 
 /**
  * @param {{ url?: string, grid?: string, mac?: Uint8Array, hello?: Hello, backoff?: { min?: number, max?: number },
- *   maxBuffered?: number }} opts
+ *   maxBuffered?: number, ping?: false | { interval?: number, timeout?: number } }} opts
  * @returns {EtherPort}
  */
 function openWs(opts) {
+	const pingMs = opts.ping === false ? 0 : opts.ping?.interval ?? PINGMS, deadMs = opts.ping === false ? 0 : opts.ping?.timeout ?? DEADMS;
 	const grid = opts.grid;
 	if (typeof grid !== 'string' || !GRID_RE.test(grid)) throw new TypeError('grid must match ' + GRID_RE);
 	const base = opts.url ?? /** @type {any} */ (globalThis).location?.origin;
@@ -393,6 +409,24 @@ function openWs(opts) {
 	let ws = null;
 	/** @type {any} */
 	let timer = null;
+	/** @type {any} */
+	let pinger = null;
+	/** when something last came from the hub on the current socket */
+	let heard = 0;
+	/** the last refusal reported (onrefused), so a retry that is refused again says nothing new */
+	let refusedWhy = '';
+	p.onrefused = null;
+
+	/** the current socket is gone (closed, or silent for deadMs): forget it and try again */
+	const lost = () => {
+		ws = null;
+		if (pinger) clearInterval(pinger);
+		pinger = null;
+		if (closed) return;
+		p._setState('connecting');	/* before the empty list: that is not the grid (host/follow.mjs) */
+		p._setPeers([]);
+		schedule();
+	};
 
 	const sendHello = () => {
 		if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'hello', mac: macToString(mac), ...hello }));
@@ -413,13 +447,30 @@ function openWs(opts) {
 		s.onopen = () => {
 			if (ws !== s) return;
 			delay = minDelay;
+			refusedWhy = '';
+			heard = Date.now();
 			p._setState('open');
 			sendHello();
+			if (pingMs) {
+				pinger = setInterval(() => {
+					if (ws !== s) return;
+					/* the hub answers every ping: a link silent this long is dead, whatever the socket says */
+					if (deadMs && Date.now() - heard > deadMs) {
+						try { s.close(4000, 'no answer from the hub'); } catch { /* closing anyway */ }
+						lost();
+						return;
+					}
+					try { s.send(PING); } catch { /* onclose follows */ }
+				}, pingMs);
+				if (unrefd) pinger.unref?.();
+			}
 		};
 		s.onmessage = (ev) => {
 			if (ws !== s || closed) return;
+			heard = Date.now();
 			const d = ev.data;
 			if (typeof d === 'string') {
+				if (d === PONG) return;
 				let m;
 				try { m = JSON.parse(d); } catch { stats.rxDropped++; return; }
 				if (m && m.t === 'peers' && Array.isArray(m.peers)) p._setPeers(m.peers);
@@ -431,13 +482,15 @@ function openWs(opts) {
 			p._deliver(f);
 		};
 		s.onerror = () => {};
-		s.onclose = () => {
+		s.onclose = (ev) => {
 			if (ws !== s) return;
-			ws = null;
-			if (closed) return;
-			p._setState('connecting');	/* before the empty list: that is not the grid (host/follow.mjs) */
-			p._setPeers([]);
-			schedule();
+			/* the hub refused this node or ended its connection, and says why (server/switch.mjs CLOSE) */
+			const why = ev && ev.code >= 4000 && ev.code < 5000 ? String(ev.reason || `closed by the hub (${ev.code})`) : '';
+			if (why && why !== refusedWhy && !closed) {
+				refusedWhy = why;
+				p.onrefused?.(why, ev.code);
+			}
+			lost();
 		};
 	};
 	const schedule = () => {
@@ -471,6 +524,8 @@ function openWs(opts) {
 		closed = true;
 		if (timer) clearTimeout(timer);
 		timer = null;
+		if (pinger) clearInterval(pinger);
+		pinger = null;
 		const s = ws;
 		ws = null;
 		if (s) {
@@ -484,6 +539,7 @@ function openWs(opts) {
 	p.unref = () => {
 		unrefd = true;
 		timer?.unref?.();
+		pinger?.unref?.();
 	};
 	Object.defineProperty(p, 'closed', { get: () => closed, enumerable: true });
 	connect();

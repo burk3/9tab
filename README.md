@@ -50,6 +50,12 @@ static file server, tabs of one browser still form a grid over
 `BroadcastChannel`. A node can also join from the command line:
 `node host/cli.mjs --hub URL --grid ID --key K --role cpu`.
 
+The public hub at <https://grid.9tab.us/> is the same hub on Cloudflare
+(a Worker and one Durable Object per grid, sharing `server/switch.mjs`
+with the Node hub): `node tools/mkcf.mjs` stages its files and
+`cf/hub/wrangler.jsonc` deploys it; see "Hosting on Cloudflare" in
+`AGENTS.md`.
+
 Browsers: a current Chrome, Edge or Firefox (the kernel needs memory64 and
 JSPI). A three-button mouse is assumed.
 
