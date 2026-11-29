@@ -110,8 +110,8 @@ describe("grid on a loop hub", { skip: skip ?? false }, () => {
 		assert.equal(learnt.first, "10.9.0.1");
 		// the first node's host names them with the addresses dhcpd gave them
 		const ndb = await first.run("cat /lib/ndb/grid");
-		assert.match(ndb, new RegExp(`^sys=cpu-1 dom=cpu-1\\.9back ip=${re(learnt.cpu)} role=cpu\\n`, "m"));
-		assert.match(ndb, new RegExp(`^sys=term-1 dom=term-1\\.9back ip=${re(learnt.term)} role=term\\n`, "m"));
+		assert.match(ndb, new RegExp(`^sys=cpu-1 ip=${re(learnt.cpu)} role=cpu\\n`, "m"));
+		assert.match(ndb, new RegExp(`^sys=term-1 ip=${re(learnt.term)} role=term\\n`, "m"));
 		assert.match(await cpu.run("ns | grep ' /root'"), /^mount -C \/srv\/boot \/root\s*$/m);
 	});
 

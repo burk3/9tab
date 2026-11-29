@@ -151,9 +151,13 @@ something it states, change the statement in the same piece of work.
   (`ip/dhcpd 10.9.0.100 100`; with `fstcp=1`, also an unauthenticated 9fs
   on tcp564 as none, for `nobootprompt=tcp` debugging) and
   `/lib/ndb/grid`: the first node's static entry (`sys= dom= ether=
-  ip=10.9.0.1 role=first`), and a `sys= dom= ip= role=` entry (no
+  ip=10.9.0.1 role=first`), and a `sys= ip= role=` entry (no `dom=`, no
   `ether=`) for every other node in the peers list that dhcpd has given
-  an address, `role=cpu` for a node whose hello says `cpu`, else
+  an address: dhcpd sends an entry's `dom=` as the client's host name,
+  which ipconfig would put in the node's `/net/ndb` over its own, so
+  without it dhcpd names nobody and a joiner's own name is always its
+  boot `sysname=`, whatever its entry says and whenever it takes or
+  renews its lease. `role=cpu` for a node whose hello says `cpu`, else
   `role=term` (ndb/cs, dhcpd and `ipconfig -N` ignore the attribute; the
   `grid` program shows it). Addresses come
   only from dhcpd's pool: the host reads dhcpd's own lease records

@@ -203,12 +203,19 @@ export function firstNode(tree, o) {
 		const next = new Map([[fmac, { name: o.name, ip: FIRST, role: 'first' }]]);
 		for (const [mac, ip] of [...addr].sort((a, b) => ipNum(a[1]) - ipNum(b[1])))
 			next.set(mac, { name: /** @type {string} */ (named.get(mac)), ip, role: role.get(mac) ?? 'term' });
+		/*
+		 * A joiner's entry has no dom=: dhcpd sends an entry's dom as the
+		 * client's host name, which ipconfig puts in the node's /net/ndb
+		 * over its sysname, so a node listed under an alias would take the
+		 * alias as its own name. Without it dhcpd names nobody, and a
+		 * node's own name is its boot sysname= whatever its entry says.
+		 */
 		let s = '# 9back: written by the first node\'s host, one entry per node in the grid;\n' +
 			'# the first node\'s is static, the others have the address dhcpd gave them\n';
 		for (const [mac, n] of next)
 			s += mac === fmac
 				? `sys=${n.name} dom=${n.name}.${authdom} ether=${mac} ip=${n.ip} role=${n.role}\n`
-				: `sys=${n.name} dom=${n.name}.${authdom} ip=${n.ip} role=${n.role}\n`;
+				: `sys=${n.name} ip=${n.ip} role=${n.role}\n`;
 		listed = next;
 		if (s === last) return false;
 		last = s;

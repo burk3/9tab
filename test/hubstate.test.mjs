@@ -112,6 +112,6 @@ describe("a grid's files survive its first node", { skip: skip ?? false }, () =>
 		await term.prompt(term.text.indexOf("the first node is back", from));
 		assert.equal((await term.run("cat /net/ndb | sed -n 's/^ip=([^ ]*) .*/\\1/p'")).trim(), ip, "the same address");
 		assert.equal(await term.run("cat /usr/glenda/joiner.txt"), "written by the joiner\n");
-		assert.match(await again.run("cat /lib/ndb/grid"), new RegExp(`^sys=term-a dom=term-a\\.9back ip=${ip.replace(/\./g, "\\.")} role=term$`, "m"));
+		assert.match(await again.run("cat /lib/ndb/grid"), new RegExp(`^sys=term-a ip=${ip.replace(/\./g, "\\.")} role=term$`, "m"));
 	});
 });

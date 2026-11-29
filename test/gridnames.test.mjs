@@ -113,7 +113,7 @@ describe("grid names on a loop hub", { skip: skip ?? false }, () => {
 		assert.equal((await fsn.run("ndb/query sys cpu-a ip")).trim(), "");
 		a.r.port.setHello({ name: "cpu-a" });
 		await sleep(200);
-		assert.match(await fsn.run("cat /lib/ndb/grid"), new RegExp(`^sys=cpu-a dom=cpu-a\\.9back ip=${ip.replace(/\./g, "\\.")} role=cpu$`, "m"));
+		assert.match(await fsn.run("cat /lib/ndb/grid"), new RegExp(`^sys=cpu-a ip=${ip.replace(/\./g, "\\.")} role=cpu$`, "m"));
 		assert.deepEqual(await resolve(fsn, "cpu-a"), { ip, sysname: "cpu-a", at: ip });
 	});
 
@@ -171,11 +171,20 @@ describe("grid names on a loop hub", { skip: skip ?? false }, () => {
 		}
 		// on the second node itself, its own name is itself (/net/ndb comes first in cs's database)
 		assert.equal((await e.run("ndb/query sys cpu-a ip")).trim(), ie);
+		// and after a reboot, whose DHCP certainly sees its alias entry in the grid's ndb: dhcpd names
+		// nobody, so the node keeps its own name (sysname=) in /net/ndb
+		await e.reboot();
+		assert.equal(await e.ip(), ie);
+		assert.match(await e.run("cat /net/ndb"), /^\tsys=cpu-a$/m);
+		assert.doesNotMatch(await e.run("cat /net/ndb"), new RegExp(alias));
+		assert.equal((await e.run("ndb/query sys cpu-a ip")).trim(), ie);
+		assert.deepEqual(await resolve(b, alias), { ip: ie, sysname: "cpu-a", at: ie });
 		// the holder leaves: the name passes to the second, which is told
 		a.stop();
 		a.r.port.close();
 		await e.until((t) => t.includes("the grid's ndb calls this node cpu-a again"), 0, 5000);
 		assert.deepEqual(await resolve(b, "cpu-a"), { ip: ie, sysname: "cpu-a", at: ie });
 		assert.equal((await b.run(`ndb/query sys ${alias} ip`)).trim(), "");
+		assert.equal((await e.run("ndb/query sys cpu-a ip")).trim(), ie);
 	});
 });

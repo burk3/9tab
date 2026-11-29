@@ -177,7 +177,7 @@ describe(`mandel -w on a node's console${JIT ? " (JIT)" : ""}`, { skip: skip ?? 
 		assert.equal(per[2], 1);
 		assert.ok((per[1] ?? 0) < 30, `${per[1]} of the 30 cancelled tiles computed`);
 		/* a bad request: an error, no reply */
-		const bad = await n.run("echo T 1 1 0 0 999 1 10 0 0 0 | mandel -w; echo $status");
+		const bad = await n.run("echo T 1 1 0 0 999 1 10 0 0 0 | mandel -w; echo $status" + done);
 		assert.equal(bad.split("\n").sort().join("\n"), "\n\nM " + (await n.run("cat /dev/sysname")) + "\nmandel: bad request");
 	});
 });
