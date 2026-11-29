@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>9tab: things to do</title>
+<meta name="description" content="What to do with a 9tab grid once you have one: the demos that ship with it, and stock Plan 9 things worth five minutes.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="top"><a href="https://grid.9tab.us/">grid.9tab.us</a></div>
+<div id="head"><h1><a href="/">9tab</a></h1><span>You made a grid. Now what?</span></div>
+<div id="nav">
+<ul>
+<li><a href="/">about</a></li>
+<li class="here">play</li>
+<li><a href="faq.html">faq</a></li>
+<li><a href="https://grid.9tab.us/">start a grid</a></li>
+<!-- source: link to the repository goes here once it is public -->
+</ul>
+</div>
+<div id="main">
+<h2>Things to do with a grid</h2>
+<p>A grid of one tab is a file server talking to itself. Open the join link
+in a few more tabs first: a couple as cpu servers, one as a terminal. The
+terminal gets a screen with rio; type the commands below into its shell
+window. The names here (<code>fs</code> is the first node, <code>cpu-4f2a</code>
+a cpu node) are examples: the <code>grid</code> window shows yours.</p>
+
+<h2>What ships with 9tab</h2>
+
+<h3>More nodes</h3>
+<p>The first node's <b>join</b> panel has a link and a QR code, for a cpu
+server or a terminal. Scan it with a phone and the phone is a cpu server:
+it does arithmetic for the grid while you look at another screen, which is
+what phones were always for.</p>
+<p>With 9tab built from its source, a terminal joins too, no browser
+involved:</p>
+<pre>node host/cli.mjs --hub https://grid.9tab.us --grid &lt;id&gt; --key &lt;key&gt; --role cpu</pre>
+<p>The id and key are the ones in the join link. The key is the grid's
+secret, so keep it out of your shell history if you care.</p>
+
+<h3>grid</h3>
+<p>The window at the top of the terminal's screen lists every node, with
+its role and address, and follows them as they come and go. Click a cpu
+row (or the first node's) with button 1 and you get a rio window with a
+shell on that node. Button 3 on a row gives a menu: a shell, or
+<code>stats</code> for that node.</p>
+<p>rio wants three buttons, here and from now on. If you can't middle-click
+you are going to have a bad time.</p>
+
+<h3>mandel</h3>
+<pre>mandel</pre>
+<p>The Mandelbrot set, cut into tiles and farmed out to this terminal and
+every cpu server in the grid over rcpu. Each tile is framed in the colour
+of the node that computed it, and the status lines say who did how much.
+Button 1 zooms in, button 2 zooms out; <code>n</code> tints each tile
+with its node's colour, <code>a</code> renders again, <code>q</code>
+quits. Join another tab and watch it take
+its share of the next render. On a node without a screen,
+<code>mandel -b</code> renders blind and prints the times.</p>
+
+<h3>chat</h3>
+<pre>chat</pre>
+<p>Every node shares one root, so a group chat is one append-only file and
+an rc script. Run it on two nodes and type. End it with Delete, or Ctrl-D
+on a console.</p>
+
+<h3>gridps and gridstats</h3>
+<pre>gridps
+gridstats</pre>
+<p><code>gridps</code> is <code>ps</code> on every node at once, each line
+marked with the node's name. <code>gridstats</code> draws the load of every
+node in its window and adds new nodes as they join.</p>
+
+<h3>Copy and paste</h3>
+<p>rio's snarf buffer is your device's clipboard: snarf in rio and paste in
+another app, and the other way round once you press <b>Paste from this
+device</b> under the <b>clipboard</b> toggle. Programs get it as
+<code>/dev/snarf</code>:</p>
+<pre>echo -n 'hello from the grid' &gt;/dev/snarf</pre>
+
+<h3>Your files stay</h3>
+<p>The first node keeps the grid's files in your browser. Close the tab,
+come back, press Resume on the front page, and they are all there; the
+joiners boot again onto the same files. The <b>files</b> panel exports
+everything you changed as a <code>.tar.gz</code>, for when you stop
+trusting a browser tab with your life's work.</p>
+
+<h3>Rebuild the demos</h3>
+<p>Their sources are in the root, and the compilers came with 9front:</p>
+<pre>cd /sys/src/cmd/mandel; mk install</pre>
+<p>From unchanged sources you get the same binary, byte for byte. Change
+something first; that is the fun part.</p>
+
+<h2>Other things to try</h2>
+<p>Stock 9front, nothing added, but more fun with several machines in one
+browser.</p>
+
+<h3>Work on another node</h3>
+<pre>rcpu -h cpu-4f2a
+cat /dev/sysname
+ls /mnt/term</pre>
+<p>A shell on the cpu node, with the terminal's own files and devices at
+<code>/mnt/term</code>. <code>exit</code> comes back.</p>
+
+<h3>Ping a tab</h3>
+<pre>ip/ping -n 3 cpu-4f2a</pre>
+<p>ICMP between two browser tabs, through 9front's own IP stack in each.
+Nobody's network admin will ever know.</p>
+
+<h3>Borrow a node's network or processes</h3>
+<pre>rimport cpu-4f2a /net /n/cpunet
+cat /n/cpunet/ndb</pre>
+<p>That is the cpu node's network stack, mounted here. Its processes work
+the same way; <code>ps</code> reads <code>/proc</code>, so give it the
+remote one in a namespace of its own:</p>
+<pre>@{rfork n; rimport fs /proc /n/p; bind /n/p /proc; ps}</pre>
+<p>Swap <code>ps</code> for <code>echo 'stk()' | acid <i>pid</i></code>
+and you have a stack trace of a process on the file server, taken from a
+terminal. The DHCP server's is a good one to start with.</p>
+
+<h3>Write some C</h3>
+<pre>cd $home
+echo '#include &lt;u.h&gt;' &gt;hello.c
+echo '#include &lt;libc.h&gt;' &gt;&gt;hello.c
+echo 'void main(void){ print("hello from %s\n", sysname()); exits(nil); }' &gt;&gt;hello.c
+7c hello.c &amp;&amp; 7l -o hello hello.7 &amp;&amp; ./hello
+rcpu -h cpu-4f2a -c $home/hello</pre>
+<p>Compiled on the terminal, run on the cpu node, both in tabs. (Real
+editors: <code>acme</code> and <code>sam</code> are there.)</p>
+
+<h3>A network service in one line</h3>
+<p>On a cpu node (an <code>rcpu</code> window will do):</p>
+<pre>aux/listen1 -t 'tcp!*!7777' /bin/fortune &amp;</pre>
+<p>And from anywhere else:</p>
+<pre>aux/dial -e tcp!cpu-4f2a!7777 &lt;/dev/null</pre>
+
+<h3>Read the manual</h3>
+<pre>man rc
+lookman snarf</pre>
+<p>The whole manual is there, fetched a page at a time.</p>
+
+<h3>Games</h3>
+<pre>games/mahjongg
+games/sudoku
+games/catclock</pre>
+<p>There are more in <code>/bin/games</code>. None of them is
+networked, but they are much better than work.</p>
+
+<p class="go"><a href="https://grid.9tab.us/">start a grid</a></p>
+</div>
+<div id="foot"><a href="/">9tab</a></div>
+</body>
+</html>

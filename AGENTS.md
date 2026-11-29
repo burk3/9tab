@@ -31,7 +31,7 @@ something it states, change the statement in the same piece of work.
 | `tools/` | Build and image tools, Node `.mjs` scripts. |
 | `root/` | The root image overlay: files 9tab adds to or replaces in the seed, at their root paths (see "Building and running"). |
 | `test/` | Tests, `node --test`. `test/guest/`: arm64 test programs (C), their binaries in `bin/` (built in the 9front VM by `test/guest/build.mjs`, with each one's output on real 9front as `bin/NAME.9front`). |
-| `site/` | The public site, `https://9tab.us/`: static HTML and one stylesheet, no scripts, no external requests (`index.html`, `faq.html`, `404.html`, `style.css`), uploaded to Cloudflare as the directory is. |
+| `site/` | The public site, `https://9tab.us/`: static HTML and one stylesheet, no scripts, no external requests (`index.html`, `play.html`: what to do with a grid, the demos and stock things to try, `faq.html`, `404.html`, `style.css`), uploaded to Cloudflare as the directory is. |
 | `README.md`, `LICENSE`, `LICENSES/` | What the repository's visitor reads first; which parts are under which licence and the licence texts. |
 | `vendor/` | Gitignored: downloaded toolchains, the 9front arm64 userland seed, anything fetched. |
 | `build/` | Gitignored: all build outputs (`build/9tab.wasm`, `build/9tab-jit.wasm`, the base root image `build/root.tar.gz` and `build/root.tar`, its manifest `build/root.files.txt` and the contents it names, `build/rootfiles/<2 hex>/<hash>`, `build/seedfs/`: files extracted from the seed by `tools/seedget.mjs`, `build/cf/hub/`: the Cloudflare hub's static assets, staged by `tools/mkcf.mjs`). |
