@@ -1,0 +1,186 @@
+#!/bin/rc
+# SPDX-License-Identifier: MIT
+# gridps [-anpr]: ps(1) on every node of the grid that can be reached:
+# this node, the first node and the cpu servers of /lib/ndb/grid
+# (role=term entries but this node's are skipped).  Each node's lines
+# are prefixed with its name, the first node's first.  The local ps
+# reads each other node's /proc through /rc/lib/grid/rimport, whose
+# connection is kept for the next gridps.  A node that does not answer (in 5 s on a
+# kept connection; a new one not established 5 s after its dial, or not
+# answering in 30) is reported in one line and skipped, and its
+# connection hung up.  Kept connections to nodes no longer in the grid
+# are dropped.
+rfork e
+
+fn usage {
+	echo 'usage: gridps [-anpr]' >[1=2]
+	exit usage
+}
+
+flags=()
+for(a){
+	if(! ~ `{echo x$a | sed 's/^x-[anpr]+$/ok/'} ok)
+		usage
+	flags=($flags $a)
+}
+
+# name, address and role of each node, the first node's first
+fn nodes {
+	awk '$1 ~ /^sys=/ {
+		n = substr($1, 5); ip = ""; role = ""
+		for(i = 2; i <= NF; i++)
+			if($i ~ /^ip=/) ip = substr($i, 4)
+			else if($i ~ /^role=/) role = substr($i, 6)
+		if(n == "" || ip == "") next
+		if(role == "first") print n, ip, role
+		else rest[++nrest] = n " " ip " " role
+	}
+	END { for(i = 1; i <= nrest; i++) print rest[i] }' /lib/ndb/grid >[2]/dev/null
+}
+
+t=/tmp/gridps.$pid
+mkdir -p $t || exit
+names=()
+self=()
+jobs=()
+# kill job $1 and what it started (each job is its own note group)
+fn killgroup {
+	test -d /proc/$1 && @{echo kill >/proc/$1/notepg} >[2]/dev/null
+}
+fn cleanup {
+	for(j in $jobs)
+		killgroup $j
+	rm -rf $t
+}
+fn sigint {
+	cleanup
+	exit interrupted
+}
+fn sighup {
+	cleanup
+	exit hangup
+}
+
+nodes >$t/nodes
+myip=`{awk '$2 == "->" { print $1 }' /net/ipifc/[0-9]*/local >[2]/dev/null}
+{
+	while(l=`{read}){
+		n=$l(1)
+		if(~ $l(2) $myip){
+			self=$n
+			names=($names $n)
+		}
+		if not if(! ~ $l(3) term)
+			names=($names $n)
+	}
+} <$t/nodes
+if(~ $#self 0){
+	self=$sysname
+	names=($names $self)
+}
+
+# kept connections to nodes no longer reachable
+for(s in `{ls /srv | grep '^/srv/grid\.' | grep -v '\.ctl$'}){
+	n=`{echo $s | sed 's;^/srv/grid\.;;'}
+	~ $n $names || /rc/lib/grid/rimport -d $n
+}
+
+# the TCP conversations to address $1's rcpu port: conversation!local
+# port (a conversation number is used again once it is closed), state
+fn convs {
+	awk -v 'r='$1'!17019' '
+		{ d = FILENAME; sub(/\/[a-z]+$/, "", d); f = FILENAME; sub(/.*\//, "", f) }
+		f == "remote" { rem[d] = $1 }
+		f == "local" { loc[d] = $1 }
+		f == "status" { st[d] = $1 }
+		END {
+			for(d in rem) if(rem[d] == r){
+				n = d; sub(/.*\//, "", n)
+				p = loc[d]; sub(/.*!/, "", p)
+				print n "!" p, st[d]
+			}
+		}' /net/tcp/[0-9]*/^(remote local status) >[2]/dev/null
+}
+# the states of node $1's connections made since its job began
+fn dialled {
+	old=`{cat $t/$1.before}
+	convs `{cat $t/$1.ip} | awk -v 'old='^$"old '
+		BEGIN { k = split(old, a, " "); for(i = 1; i <= k; i++) was[a[i]] = 1 }
+		!($1 in was) { print $2 }'
+}
+
+start=`{date -n}
+for(n in $names){
+	if(~ $n $self){
+		{rfork s; ps $flags} >$t/$n.out >[2]$t/$n.err &
+	}
+	if not{
+		test -e /srv/grid.$n && >$t/$n.kept
+		awk -v 'n='$n '$1 == n { print $2 }' $t/nodes >$t/$n.ip
+		convs `{cat $t/$n.ip} | awk '{ print $1 }' >$t/$n.before
+		{rfork sn; /rc/lib/grid/rimport $n / /n/gridps.$n && bind /n/gridps.$n/proc /proc && ps $flags} >$t/$n.out >[2]$t/$n.err &
+	}
+	jobs=($jobs $apid)
+	>$t/$n.pid echo $apid
+}
+
+# wait for the jobs: 5 s for an answer on a kept connection, 5 s from
+# the dial for a new one to be established, 30 s for a new one to answer
+fn alive {
+	for(n in $names){
+		p=`{cat $t/$n.pid}
+		if(! test -e $t/$n.late && test -d /proc/$p)
+			echo $n
+	}
+}
+left=$names
+end5=`{echo $start + 5 | hoc}
+end30=`{echo $start + 30 | hoc}
+while(! ~ $#left 0){
+	now=`{date -n}
+	late=()
+	if(test $now -ge $end30)
+		late=$left
+	if not for(n in $left){
+		if(! ~ $n $self && ! test -e $t/$n.up){
+			c=`{dialled $n}
+			if(~ $#c 0){
+				test -e $t/$n.kept && test $now -ge $end5 && late=($late $n)
+			}
+			if not if(~ Established $c)
+				>$t/$n.up
+			if not{
+				test -e $t/$n.dial || echo $now + 5 | hoc >$t/$n.dial
+				test $now -ge `{cat $t/$n.dial} && late=($late $n)
+			}
+		}
+	}
+	for(n in $late){
+		echo 'gridps: '$n': not answering' >[1=2]
+		>$t/$n.late
+		/rc/lib/grid/rimport -d $n
+		killgroup `{cat $t/$n.pid}
+	}
+	sleep 0.3
+	left=`{alive}
+}
+
+w=`{echo $names | awk '{ for(i = 1; i <= NF; i++) if(length($i) > m) m = length($i); print m }'}
+st=()
+for(n in $names){
+	if(test -e $t/$n.late)
+		st=($st $n)
+	if not{
+		if(test -s $t/$n.out)
+			awk -v 'n='$n -v 'w='$w '{ printf "%-" w "s %s\n", n, $0 }' $t/$n.out
+		if not{
+			e=`{tail -1 $t/$n.err}
+			~ $#e 0 && e=('no processes')
+			echo 'gridps: '$n': '$"e >[1=2]
+			~ $n $self || /rc/lib/grid/rimport -d $n
+			st=($st $n)
+		}
+	}
+}
+cleanup
+exit $"st
