@@ -1,0 +1,96 @@
+#!/bin/rc
+# SPDX-License-Identifier: MIT
+# chat [name] - talk with the other nodes of the grid: every line typed
+# is appended, as `name: text', to one append-only file on the shared
+# root, and the lines the others append are shown as they come
+rfork e
+log=/usr/glenda/lib/chat
+sent=/env/chatsent
+name=$sysname
+switch($#*){
+case 0
+case 1
+	name=$1
+case *
+	echo 'usage: chat [name]' >[1=2]
+	exit usage
+}
+if(~ $#name 0 || ~ $name '' *' '* *'	'* *:* *\*){
+	echo 'chat: a name is one word without : or \' >[1=2]
+	exit name
+}
+
+# one append-only file (DMAPPEND): the server writes each line at the
+# end, whatever the writer's offset, so lines appended at once from
+# several nodes never overwrite each other
+if(! test -f $log)
+	touch $log
+chmod +a $log || exit chmod
+
+# the lines this chat sends, in order; the follower drops each of them
+# once when it comes back from the file (its text is already in the
+# window, as typed)
+>$sent
+
+# the follower: the last lines of the file, then the file read again
+# on one open descriptor once a second (its offset keeps the place); in
+# a note group of its own, which ending chat kills. On a joiner each
+# run of a program from the shared root costs round trips to the first
+# node, so the loop runs copies of cat and sleep from a ramfs /tmp of
+# the follower's own
+{
+	rfork ns
+	ramfs
+	cp /bin/cat /bin/sleep /tmp
+	{ tail -n 20; while(){ /tmp/cat; /tmp/sleep 1 } } <$log |
+	awk -v 'me='^$name -v 'sent='^$sent '
+	function refill(	s, i){
+		i = 0
+		while((getline s <sent) > 0)
+			if(++i > nsent){
+				pend[s]++
+				nsent++
+			}
+		close(sent)
+	}
+	index($0, me ": ") == 1 {
+		if(pend[$0] == 0)
+			refill()
+		if(pend[$0] > 0){
+			pend[$0]--
+			next
+		}
+	}
+	{ print; fflush() }' >[2]/dev/null
+} &
+follower=$apid
+fn sigexit {
+	# not before the follower has its note group (not chat's)
+	while(test -d /proc/$follower && ~ `{cat /proc/$follower/noteid} `{cat /proc/$pid/noteid})
+		sleep 0.1
+	echo kill >/proc/$follower/notepg >[2]/dev/null
+}
+fn sigint sighup {
+	exit
+}
+
+# the sender: one write of one whole line per message (1000 characters
+# of UTF-8 fit awk's 8192-byte buffer and one 9P write); an empty line
+# sends nothing, a longer one is refused. awk prints the note that
+# ends it (Delete): its standard error goes nowhere
+awk -v 'me='^$name -v 'file='^$log -v 'sent='^$sent '
+length($0) == 0 {
+	next
+}
+length(me ": " $0) > 1000 {
+	print "chat: not sent: longer than 1000 characters"
+	fflush()
+	next
+}
+{
+	m = me ": " $0
+	print m >>sent
+	fflush(sent)
+	print m >>file
+	fflush(file)
+}' >[2]/dev/null || echo 'chat: cannot write '^$log >[1=2]
