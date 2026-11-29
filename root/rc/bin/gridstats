@@ -1,0 +1,99 @@
+#!/bin/rc
+# SPDX-License-Identifier: MIT
+# gridstats [-statsflags]: stats(8), in this window, of every node of the
+# grid that can be reached: this node, the first node and the cpu
+# servers of /lib/ndb/grid (role=term entries but this node's are
+# skipped), the first node's first; load alone (-l) by default.  The
+# list is read every second; when it changes stats is started again on
+# the new one.  stats imports the remote nodes through
+# /rc/lib/grid/rimport (bound before /bin), so the connections to the
+# nodes that stay are kept, and those to nodes that left are hung up.
+# q or Delete in stats ends it; an interrupt or hangup ends it too,
+# with stats killed.
+rfork e
+
+fn usage {
+	echo 'usage: gridstats [-8bcdeEfiIklmnprstwzLY]' >[1=2]
+	exit usage
+}
+
+flags=()
+for(a){
+	if(! ~ `{echo x$a | sed 's/^x-[8bcdeEfiIklmnprstwzLY]+$/ok/'} ok)
+		usage
+	flags=($flags $a)
+}
+~ $#flags 0 && flags=-l
+
+if(! test -e /dev/draw/new || ! test -e /dev/winname){
+	echo 'gridstats: no screen here: run it in a rio window' >[1=2]
+	exit 'no screen'
+}
+
+# the nodes for stats: this one as $sysname (stats reads it locally)
+fn machines {
+	myip=`{awk '$2 == "->" { print $1 }' /net/ipifc/[0-9]*/local >[2]/dev/null}
+	m=`{awk -v 'myip='^$"myip -v 'me='$sysname '
+		BEGIN { k = split(myip, a, " "); for(i = 1; i <= k; i++) mine[a[i]] = 1 }
+		$1 ~ /^sys=/ {
+			n = substr($1, 5); ip = ""; role = ""
+			for(i = 2; i <= NF; i++)
+				if($i ~ /^ip=/) ip = substr($i, 4)
+				else if($i ~ /^role=/) role = substr($i, 6)
+			if(n == "" || ip == "") next
+			if(ip in mine){ n = me; self = 1 }
+			else if(role == "term") next
+			if(role == "first") print n
+			else rest[++nrest] = n
+		}
+		END {
+			for(i = 1; i <= nrest; i++) print rest[i]
+			if(!self) print me
+		}' /lib/ndb/grid >[2]/dev/null}
+	~ $#m 0 && m=$sysname
+	echo $m
+}
+
+rfork n
+bind -b /rc/lib/grid /bin || exit
+
+pid0=()
+fn stop {
+	if(! ~ $#pid0 0){
+		# stats' supervisor and its machine procs are a note group of their own
+		for(p in `{grep -l '^ *'$pid0'$' /proc/[0-9]*/ppid >[2]/dev/null | sed 's;/ppid$;;'})
+			test -d $p && echo kill >$p/notepg
+		test -d /proc/$pid0 && echo kill >/proc/$pid0/note
+		pid0=()
+	}
+}
+fn sigint {
+	stop
+	exit interrupted
+}
+fn sighup {
+	stop
+	exit hangup
+}
+
+cur=()
+while(){
+	m=`{machines}
+	if(! ~ $"m $"cur){
+		# killed first, then hung up: a machine proc waiting on a
+		# node that has gone dies when its wait ends
+		stop
+		gone=()
+		for(n in $cur)
+			~ $n $m $sysname || gone=($gone $n)
+		~ $#gone 0 || /rc/lib/grid/rimport -d $gone
+		stats $flags $m &
+		pid0=$apid
+		cur=$m
+	}
+	sleep 1
+	if(! test -d /proc/$pid0){
+		stop
+		exit ''
+	}
+}

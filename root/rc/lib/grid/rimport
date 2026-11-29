@@ -1,0 +1,73 @@
+#!/bin/rc
+# SPDX-License-Identifier: MIT
+# rimport node / mountpoint: rimport(1) a node's / onto mountpoint, over
+# one connection per node that is kept and reused: it is posted as
+# /srv/grid.node, and its TCP conversation's ctl as /srv/grid.node.ctl,
+# so that a connection to a node that no longer answers can be hung up
+# (a mount on it would wait for minutes, and no note interrupts it).
+# gridps runs it; gridstats binds this directory before /bin, so that
+# it is the /bin/rimport stats runs.
+# rimport -d node ...: hang up and forget the kept connections.
+rfork e
+
+fn usage {
+	echo 'usage: rimport node / mountpoint | rimport -d node ...' >[1=2]
+	exit usage
+}
+
+fn drop {
+	for(n){
+		s=/srv/grid.$n
+		test -e $s.ctl && @{echo hangup >>$s.ctl} >[2]/dev/null
+		rm -f $s $s.ctl
+	}
+}
+
+# the TCP conversations to address $1's rcpu port: conversation!local
+# port (a conversation number is used again once it is closed), state
+fn convs {
+	awk -v 'r='$1'!17019' '
+		{ d = FILENAME; sub(/\/[a-z]+$/, "", d); f = FILENAME; sub(/.*\//, "", f) }
+		f == "remote" { rem[d] = $1 }
+		f == "local" { loc[d] = $1 }
+		f == "status" { st[d] = $1 }
+		END {
+			for(d in rem) if(rem[d] == r){
+				n = d; sub(/.*\//, "", n)
+				p = loc[d]; sub(/.*!/, "", p)
+				print n "!" p, st[d]
+			}
+		}' /net/tcp/[0-9]*/^(remote local status) >[2]/dev/null
+}
+
+if(~ $1 -d){
+	shift
+	~ $#* 0 && usage
+	drop $*
+	exit ''
+}
+if(! ~ $#* 3 || ! ~ $2 /)
+	usage
+node=$1
+mtpt=$3
+s=/srv/grid.$node
+if(test -e $s){
+	mount -n $s $mtpt >[2]/dev/null && exit ''
+	drop $node
+}
+
+ip=`{awk -v 'n='$node '$1 == "sys=" n { for(i = 2; i <= NF; i++) if($i ~ /^ip=/) print substr($i, 4) }' /lib/ndb/grid}
+old=()
+~ $#ip 1 && old=`{convs $ip | awk '{ print $1 }'}
+/rc/bin/rimport -s grid.$node $node / $mtpt || exit
+new=()
+if(~ $#ip 1){
+	for(c in `{convs $ip | awk '$2 == "Established" { print $1 }'})
+		~ $c $old || new=($new $c)
+}
+# keep the connection only when its conversation is known
+if(~ $#new 1)
+	echo -n 0 >$s.ctl <>/net/tcp/`{echo $new | sed 's/!.*//'}^/ctl
+if not
+	rm -f $s
+exit ''

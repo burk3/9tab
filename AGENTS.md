@@ -756,7 +756,21 @@ shared root, made append-only (DMAPPEND) on first use; it shows the
 file's last 20 lines, then what the others append, reading the file
 again once a second on one open descriptor, with copies of cat and
 sleep in a ramfs of its own; its own lines are not shown again; end of
-input or Delete ends it and its follower), glenda's
+input or Delete ends it and its follower), `/rc/bin/gridps` and `/rc/bin/gridstats` (rc;
+their nodes are this one, the first node and the cpu servers of
+`/lib/ndb/grid`, the first node's first; both import a node's `/`
+through `/rc/lib/grid/rimport`, an `rimport` whose connection is kept
+in `/srv/grid.<node>`, with its TCP ctl in `/srv/grid.<node>.ctl` to
+hang it up, since nothing else ends a mount on a node that has gone:
+`gridps [-anpr]` runs the local `ps` on every node's `/proc` at once,
+each line prefixed with the node's name, a node that does not answer (5
+s on a kept connection or to establish a new one, 30 s in all) is one
+line `gridps: <node>: not answering` and is hung up, and connections to
+nodes no longer listed are dropped; `gridstats [-statsflags]` (default
+`-l`) runs `stats` on the nodes in its rio window, re-reads the list
+every second and on a change starts `stats` again on the new list,
+hanging up the nodes that left; Delete, `q` or an interrupt ends it,
+and without a screen it says so), glenda's
 profile (rio when there is a screen, `#i` and `#m`; else it stays on the
 console; the prompt is `$sysname% `, on a terminal and in an rcpu
 session alike, with a function of that name so a pasted prompt line runs)
